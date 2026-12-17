@@ -31,10 +31,16 @@ def summarize_worlds(payload, now):
         row=dict(name=name, id=info.get("_id",""), channels=0, other=0,
                  normal=0, down=0, slow=0, unknown=0, latency=None)
         pings=[]
+        channel_counts=dict(normal=0,down=0,slow=0,unknown=0)
+        channel_pings=[]
+        login_counts=dict(normal=0,down=0,slow=0,unknown=0)
+        login_pings=[]
         for s in data:
             label=str(s.get("name",""))+" "+str(s.get("_id",""))
             is_channel=bool(re.search(r"channel|채널|^ch[-_ ]?\d",label,re.I))
             row["channels" if is_channel else "other"]+=1
+            is_login=bool(re.search(r"login|로그인",label,re.I))
+            value=None
             stamp=parse_time(s.get("last_updated"))
             signal=s.get("status")
             latency=(s.get("latency") or {}).get("now") or {}
@@ -45,9 +51,18 @@ def summarize_worlds(payload, now):
             elif signal is True or (type(signal) is int and signal==1):
                 state="normal" if rating=="normal" else "slow" if rating in {"slow","lag","high","warning","delayed","poor"} else "unknown"
                 value=latency.get("value")
-                if type(value) in (int,float) and 0<=value<100000: pings.append(value)
+                if type(value) in (int,float) and 0<=value<100000:
+                    pings.append(value)
+                    if is_channel: channel_pings.append(value)
+                    if is_login: login_pings.append(value)
             else: state="unknown"
             row[state]+=1
+            if is_channel: channel_counts[state]+=1
+            if is_login: login_counts[state]+=1
+        row["channel_counts"]=channel_counts
+        row["channel_latency"]=round(median(channel_pings)) if channel_pings else None
+        row["login_counts"]=login_counts
+        row["login_latency"]=round(median(login_pings)) if login_pings else None
         row["latency"]=round(median(pings)) if pings else None
         worlds.append(row)
     return worlds
@@ -158,3 +173,59 @@ class Store:
     def get_snapshot(self,kind):
         row=self.db.execute("SELECT payload,updated FROM snapshots WHERE kind=?",(kind,)).fetchone()
         return (json.loads(row[0]),parse_time(row[1])) if row else None
+
+class PatchHeadings(HTMLParser):
+    """Collect only explicit article TOC anchors or semantic headings."""
+    def __init__(self,article_only):
+        super().__init__()
+        self.article_only=article_only
+        self.depth=0
+        self.capture=None
+        self.parts=[]
+        self.toc=[]
+        self.headings=[]
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs)
+        if tag=="div":
+            if self.depth: self.depth+=1
+            elif "new_board_con" in (a.get("class") or "").split(): self.depth=1
+        if self.article_only and not self.depth: return
+        if self.capture: return
+        if tag=="a" and (a.get("href") or a.get("data-href") or "").startswith("#toc_"):
+            self.capture=(tag,self.toc); self.parts=[]
+        elif tag in {"h1","h2","h3","h4"}:
+            self.capture=(tag,self.headings); self.parts=[]
+    def handle_data(self,data):
+        if self.capture: self.parts.append(data)
+    def handle_endtag(self,tag):
+        if self.capture and self.capture[0]==tag:
+            text=" ".join("".join(self.parts).split()).strip("■▪ ")
+            if text and len(text)<=150 and text not in {"목차","업데이트","업데이트 목록"} and text not in self.capture[1]:
+                self.capture[1].append(text)
+            self.capture=None
+        if tag=="div" and self.depth: self.depth-=1
+    def handle_startendtag(self,tag,attrs):
+        self.handle_starttag(tag,attrs)
+        self.handle_endtag(tag)
+
+def patch_headings(html, article_only=False):
+    if not isinstance(html,str): return []
+    parser=PatchHeadings(article_only)
+    parser.feed(html)
+    parser.close()
+    return (parser.toc or parser.headings)[:40]
+
+def patch_version(row):
+    # Limit the first component to avoid misidentifying YYYY.MM.DD as a version.
+    match=re.search(r"(?<![\d.])(\d{1,2}\.\d{1,2}\.\d{1,4})(?![\d.])",str(row.get("title","")))
+    return match.group(1) if match else None
+
+def patch_groups(rows,limit=3):
+    groups={}
+    for row in rows:
+        version=patch_version(row)
+        if version:
+            groups.setdefault(version,[]).append(row)
+    versions=sorted(groups,key=lambda v:tuple(map(int,v.split("."))),reverse=True)[:limit]
+    return [(v,sorted(groups[v],key=lambda r:("이벤트" in str(r.get("title","")),str(r.get("date","")),str(r.get("notice_id",""))))) for v in versions]
+

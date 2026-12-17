@@ -46,7 +46,7 @@ class MapleBot(discord.Client):
         self.install_commands()
     async def setup_hook(self):
         self.http_session=aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20),trust_env=True,
-                                                headers={"User-Agent":"Maplebot/1.0 (Discord dashboard)"})
+                                                headers={"User-Agent":"Maplebot/1.1 (Discord dashboard)"})
         self.sources=Sources(self.http_session,self.key,self.store)
         await self.tree.sync()
         self.refresh_loop.start()

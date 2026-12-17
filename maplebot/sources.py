@@ -2,7 +2,7 @@
 import asyncio
 from datetime import datetime
 import aiohttp
-from .core import KST, INTERVALS, select_sunday, poster_urls, official_page
+from .core import KST, INTERVALS, select_sunday, poster_urls, official_page, patch_groups, patch_headings
 
 MAPLESTATUS="https://maplestatus.info/api/games/maplestory/korea/worlds/servers"
 NEXON="https://open.api.nexon.com/maplestory/v1"
@@ -48,10 +48,52 @@ class Sources:
         async with self.session.get(url,allow_redirects=False) as r:
             if r.status!=200: raise RuntimeError(f"포스터 페이지 HTTP {r.status}")
             return poster_urls(await r.text(),article_only=True)
+    async def patch_details(self,row):
+        # API key is only sent to the official Open API host. The article URL
+        # is public and fetched without credentials if API detail is unavailable.
+        if row.get("notice_id") is not None:
+            try:
+                detail=await asyncio.wait_for(self.json(f"{NEXON}/notice-update/detail",
+                    {"x-nxopen-api-key":self.key},params={"notice_id":row["notice_id"]}),timeout=8)
+                if isinstance(detail,dict):
+                    headings=patch_headings(detail.get("contents",""))
+                    if headings: return headings
+            except (aiohttp.ClientError,RuntimeError,ValueError,TimeoutError): pass
+        url=row.get("url")
+        if not official_page(url): return []
+        try:
+            async def article():
+                async with self.session.get(url,allow_redirects=False) as r:
+                    if r.status==200:
+                        return patch_headings(await r.text(),article_only=True)
+                return []
+            return await asyncio.wait_for(article(),timeout=8)
+        except (aiohttp.ClientError,ValueError,TimeoutError): pass
+        return []
+    async def updates(self):
+        rows=self.rows(await self.nexon("notice-update"),"update_notice")
+        groups=patch_groups(rows)
+        if not groups: return rows
+        saved=self.store.get_snapshot("update")
+        previous={r.get("notice_id"):r for r in saved[0]} if saved and isinstance(saved[0],list) else {}
+        semaphore=asyncio.Semaphore(3)
+        async def enrich(row,latest):
+            cached=previous.get(row.get("notice_id"),{})
+            # Older patch headings already fetched can be reused if list metadata agrees.
+            if not latest and cached.get("headings") and not cached.get("headings_stale") and cached.get("date")==row.get("date") and cached.get("title")==row.get("title"):
+                return {**row,"headings":cached["headings"]}
+            async with semaphore:
+                headings=await self.patch_details(row)
+            if headings: return {**row,"headings":headings}
+            if cached.get("headings") and cached.get("date")==row.get("date") and cached.get("title")==row.get("title"):
+                return {**row,"headings":cached["headings"],"headings_stale":True}
+            return {**row,"headings":[]}
+        tasks=[enrich(row,i==0) for i,(_,notices) in enumerate(groups) for row in notices]
+        return await asyncio.gather(*tasks)
     async def fetch(self,kind):
         if kind=="server": return await self.json(MAPLESTATUS)
         if kind=="maintenance": return self.rows(await self.nexon("notice"),"notice")
-        if kind=="update": return self.rows(await self.nexon("notice-update"),"update_notice")
+        if kind=="update": return await self.updates()
         rows=await self.events()
         if kind=="event": return rows
         if kind!="sunday": raise ValueError(kind)

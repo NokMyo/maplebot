@@ -1,87 +1,198 @@
-"""Discord embed construction from source snapshots."""
+"""Discord embeds for the approved compact dashboard designs."""
+import re
+from datetime import timedelta
 import discord
-from .core import TITLES, summarize_worlds, active_events, event_status, parse_time, official_page, maintenance_rows
+from .core import (TITLES, summarize_worlds, active_events, event_status, parse_time,
+                   official_page, maintenance_rows, patch_groups)
 
-SOURCES={"server":"MapleStatus.info (비공식)","sunday":"넥슨 공식 이벤트","event":"넥슨 공식 이벤트",
-         "update":"넥슨 공식 업데이트","maintenance":"넥슨 공식 공지"}
+COLORS={"server":0x63C9A0,"sunday":0xE8B66A,"maintenance":0xDF916B,"update":0x86A9E8,"event":0xB6A4E8}
+OLD_PATCH=0x62666F
+DAYS=("월","화","수","목","금","토","일")
+
 def stamp(dt,style="f"):
     return f"<t:{int(dt.timestamp())}:{style}>" if dt else "미확인"
+
+def date_label(dt,full=False):
+    if not dt: return "미확인"
+    return f"{dt.strftime('%Y.%m.%d' if full else '%m.%d')} ({DAYS[dt.weekday()]})"
+
+def safe_text(text,limit=150):
+    return discord.utils.escape_markdown(" ".join(str(text).split()))[:limit]
+
 def safe_title(row):
-    return discord.utils.escape_markdown(str(row.get("title","제목 없음")))[:150].replace("\n"," ")
-def linked(row):
-    title=safe_title(row)
+    return safe_text(row.get("title","제목 없음"))
+
+def linked(row,label=None):
+    title=safe_text(label) if label else safe_title(row)
     url=row.get("url")
     return f"[{title}]({url})" if official_page(url) else title
 
-def render(kind,payload,updated,now,failed=False):
-    e=discord.Embed(title=TITLES[kind],color=0xd97706 if failed else 0x378463)
-    if kind=="server":
-        e.set_footer(text=SOURCES[kind])
+def bounded(lines,empty,limit=3600):
+    if not lines: return empty
+    result=[]
+    for line in lines:
+        if len("\n".join(result+[line]))>limit-55: break
+        result.append(line)
+    if len(result)<len(lines): result.append(f"… 외 {len(lines)-len(result)}건 (공식 홈페이지 참조)")
+    return "\n".join(result)
+
+def base_embed(kind,updated,failed):
+    e=discord.Embed(title=TITLES[kind],color=COLORS[kind])
+    if kind=="server": e.set_footer(text="MapleStatus.info (비공식)")
     if failed:
         e.set_footer(text=("갱신 실패 · 마지막 정상 수집" if updated else "갱신 실패 · 수집 데이터 없음")
                           + (" · MapleStatus.info (비공식)" if kind=="server" else ""))
         e.timestamp=updated
-    if payload is None:
-        e.description="아직 수집된 정보가 없습니다. API 연결 및 설정을 확인해 주세요."
-        e.color=0xd97706
-        return [e]
-    if kind=="server":
-        worlds=summarize_worlds(payload,now)
-        lines=[]
-        for w in worlds:
-            count=sum(w[k] for k in ("normal","slow","down","unknown"))
-            status=("🔴" if w["down"] else "🟡" if w["slow"] or w["unknown"] or not count else "🟢")
-            if not w["channels"] and w["id"]!="login":
-                status="⚪"
-            name=discord.utils.escape_markdown(str(w["name"]))[:60]
-            line=f"{status} **{name}**  정상 {w['normal']} · 지연 {w['slow']} · 미응답 {w['down']} · 미확인 {w['unknown']}"
-            if w["latency"] is not None: line+=f" · 중앙값 {w['latency']}ms"
-            line+=f"\n　채널 {w['channels']}개 관측 / 기타 {w['other']}개"
-            if w["channels"]==0: line+=" (채널 정보 미제공)"
-            lines.append(line)
-        e.description=("\n".join(lines)[:3650]+"\n\n※ 관측된 서버만 표시합니다. 목록 누락·캐시샵만 제공되는 월드는 전체 가동 여부를 알 수 없습니다. 응답 지연은 혼잡도가 아닙니다. 5분 초과 데이터는 미확인 처리합니다.")
-        e.url="https://maplestatus.info/ko/maplestory/korea"
-        if any(w["down"] for w in worlds): e.color=0xd05454
-        elif any(w["unknown"] or w["slow"] or not w["channels"] for w in worlds): e.color=0xd97706
-    elif kind=="sunday":
-        row=payload.get("event")
-        if not row:
-            e.description="최신 썬데이 메이플 공지를 기다리는 중입니다."
-        else:
-            status=event_status(row,now)
-            e.description=f"**{status}**\n{stamp(parse_time(row.get('date_event_start')))} ~ {stamp(parse_time(row.get('date_event_end')))}\n{linked(row)}"
-            images=payload.get("images",[])
-            if status=="종료": e.description+="\n다음 공지 공개 대기 중"
-            if images:
-                e.set_image(url=images[0])
-                if len(images)>1: e.description+=f"\n추가 포스터 {len(images)-1}장 아래 표시"
-            else: e.description+="\n포스터를 불러오지 못했습니다. 공식 원문을 확인해 주세요."
-            return [e]+[discord.Embed(title=f"썬데이 메이플 · {i+2}",color=e.color).set_image(url=url)
-                        for i,url in enumerate(images[1:8])]
-    elif kind=="event":
-        rows=active_events(payload,now)
-        lines=[f"• {linked(row)} — {event_status(row,now)} · 종료 {stamp(parse_time(row.get('date_event_end')),'R')}" for row in rows]
-        e.description=bounded(lines,"진행 중이거나 예정된 이벤트가 조회되지 않았습니다.")
-    elif kind=="update":
-        lines=[f"• {linked(row)} · {stamp(parse_time(row.get('date')),'d')}" for row in payload[:12]]
-        e.description=bounded(lines,"현재 조회된 패치 소식이 없습니다.")
-    else:
-        rows=maintenance_rows(payload,now)
-        lines=[]
-        for row,status,start,end in rows[:8]:
-            line=f"• {linked(row)}\n　**{status}**"
-            if start and end: line+=f" · {stamp(start)} ~ {stamp(end)}"
-            if end and status in {"점검 예정","공지 기준 점검 시간"}:
-                line+=f" · 예정 종료 {stamp(end,'R')}"
-            lines.append(line)
-        e.description=bounded(lines,"최근 점검 공지가 조회되지 않았습니다.")+"\n\n실제 종료·가동 여부는 공식 완료 공지와 서버 상태를 참고하세요."
+    return e
+
+def render_server(e,payload,now):
+    worlds=summarize_worlds(payload,now)
+    e.title="메이플스토리 서버 상태"
+    e.url="https://maplestatus.info/ko/maplestory/korea"
+    lines=[]
+    for w in worlds:
+        login=w["id"]=="login"
+        counts=w["login_counts"] if login else w["channel_counts"]
+        latency=w["login_latency"] if login else w["channel_latency"]
+        total=sum(counts.values())
+        if counts["down"]: icon="🔴"
+        elif counts["slow"]: icon="🟡"
+        elif not total or counts["unknown"]: icon="⚪"; latency=None
+        else: icon="🟢"
+        # Display actual measured median only; a cash shop response is not a channel measurement.
+        name="로그인 서버" if login else safe_text(w["name"],60)
+        value=f"`{latency} ms`" if latency is not None else ("미확인" if icon=="⚪" else "—")
+        lines.append(f"{icon} **{name}**  ·  {value}")
+    legend="🟢 정상　🟡 지연　🔴 장애　⚪ 미확인\n관측된 채널 기준 · 미제공 또는 5분 초과 데이터는 미확인"
+    e.description=bounded(lines,"조회 가능한 서버가 없습니다.",3500)+"\n\n"+legend
     return [e]
 
-def bounded(lines,empty):
-    if not lines: return empty
+def render_sunday(e,payload,now):
+    row=payload.get("event")
+    if not row:
+        e.description="다음 썬데이 메이플 공지 공개 대기 중"
+        return [e]
+    status=event_status(row,now)
+    start,end=map(parse_time,(row.get("date_event_start"),row.get("date_event_end")))
+    schedule=date_label(start,True)
+    if start and end:
+        schedule+=f" · {start:%H:%M} ~ {end:%H:%M}" if start.date()==end.date() else f" ~ {date_label(end,True)} {end:%H:%M}"
+    e.description=f"**{status}**\n{schedule}\n\n{linked(row,'공식 이벤트 페이지')}"
+    if status=="종료": e.description+="\n다음 공지 공개 대기 중"
+    images=payload.get("images",[])
+    if not images:
+        e.description+="\n포스터 미확인 · 공식 원문 참고"
+        return [e]
+    e.set_image(url=images[0])
+    return [e]+[discord.Embed(color=e.color).set_image(url=url) for url in images[1:8]]
+
+def render_events(e,payload,now):
+    e.title="메이플스토리 이벤트"
+    groups={"곧 종료되는 이벤트":[],"진행 중인 이벤트":[],"진행 예정 이벤트":[]}
+    for row in active_events(payload,now):
+        start,end=map(parse_time,(row.get("date_event_start"),row.get("date_event_end")))
+        if now<start:
+            group="진행 예정 이벤트"
+            date=f"{date_label(start)} 시작 ~ {date_label(end)} 종료"
+        else:
+            group="곧 종료되는 이벤트" if end-now<=timedelta(days=14) else "진행 중인 이벤트"
+            date=date_label(end)
+        groups[group].append(f"{linked(row)}  ·  {date}")
+    sections=[]
+    nonempty=sum(bool(rows) for rows in groups.values())
+    budget=3650//max(nonempty,1)
+    for name,rows in groups.items():
+        if rows:
+            sections.append(f"**{name} · {len(rows)}개**\n"+bounded(rows,"",budget-65))
+    e.description=f"{date_label(now,True)} 기준\n\n"+("\n\n".join(sections) or "진행 중이거나 예정된 이벤트가 조회되지 않았습니다.")
+    return [e]
+
+def render_maintenance(e,payload,now):
+    e.title="서버 점검"
+    rows=maintenance_rows(payload,now)
+    if not rows:
+        e.description="최근 점검 공지가 조회되지 않았습니다.\n실제 서버 상태는 서버 상태판을 확인하세요."
+        return [e]
+    # A scheduled or ongoing maintenance takes priority over a past completion.
+    rank={"공지 기준 점검 시간":0,"점검 예정":1}
+    rows.sort(key=lambda item:(rank.get(item[1],2),
+                                (item[2]-now).total_seconds() if item[1]=="점검 예정" and item[2] else
+                                -(parse_time(item[0].get("date")) or now).timestamp()))
+    row,status,start,end=rows[0]
+    icon="✅" if status=="완료 공지" else "🟠" if status=="공지 기준 점검 시간" else "🟡" if status=="점검 예정" else "⚪"
+    label="점검 완료 공지" if status=="완료 공지" else status
+    e.description=f"**{icon} {label}**\n{safe_title(row)}"
+    if start and end:
+        e.description+="\n"+date_label(start,True)
+        e.add_field(name="시작 시간",value=f"{start:%H:%M}",inline=True)
+        end_value=f"{end:%H:%M}" if start.date()==end.date() else f"{date_label(end)} {end:%H:%M}"
+        e.add_field(name="예정 종료 시간",value=end_value,inline=True)
+        if status=="완료 공지":
+            e.add_field(name="공지 상태",value="▰"*10+"  완료 공지",inline=False)
+        elif status=="공지 기준 점검 시간" and end>start:
+            filled=int(10*max(0,min(1,(now-start)/(end-start))))
+            e.add_field(name="예정 시간 기준 진행률",value="▰"*filled+"▱"*(10-filled)+f"  {stamp(end,'R')} 예정 종료",inline=False)
+        elif status=="점검 예정":
+            e.add_field(name="점검 시작",value=stamp(start,"R"),inline=False)
+    e.add_field(name="공식 공지",value=linked(row,"점검 공지 확인"),inline=False)
+    relevant=[x for x in rows[1:] if x[1] in rank]
+    if relevant:
+        other=[f"{linked(x[0])} · {x[1]}" for x in relevant[:4]]
+        e.add_field(name="추가 점검 공지",value=bounded(other,"",950),inline=False)
+    return [e]
+
+def patch_links(rows):
+    links=[]
+    for i,row in enumerate(rows,1):
+        match=re.search(r"\(([^()]*)\)\s*$",str(row.get("title","")))
+        label=match.group(1)[:50] if match else f"패치노트 {i}"
+        links.append(linked(row,label))
+    return " · ".join(links)
+
+def render_updates(e,payload):
+    groups=patch_groups(payload)
+    if not groups:
+        e.title="업데이트"
+        e.description=bounded([linked(row) for row in payload[:12]],"현재 조회된 패치 소식이 없습니다.")
+        return [e]
     result=[]
-    for line in lines:
-        if len("\n".join(result+[line]))>3600: break
-        result.append(line)
-    if len(result)<len(lines): result.append(f"… 외 {len(lines)-len(result)}건 (공식 홈페이지 참조)")
-    return "\n".join(result)
+    for i,(version,rows) in enumerate(groups):
+        card=e if i==0 else discord.Embed(color=OLD_PATCH)
+        card.title=f"{version} · 최신" if i==0 else version
+        dates=[d for r in rows if (d:=parse_time(r.get("date")))]
+        date=date_label(max(dates),True) if dates else "게시일 미확인"
+        # Keep multiple split announcements in one version and take headings fairly across them.
+        all_headings=[]
+        for depth in range(40):
+            for row in rows:
+                headings=row.get("headings") or []
+                if depth<len(headings) and isinstance(headings[depth],str) and headings[depth] not in all_headings:
+                    all_headings.append(headings[depth])
+        count=12 if i==0 else 6
+        bullets=["• "+safe_text(x,100) for x in all_headings[:count]]
+        summary=bounded(bullets,"수정 내역 미확인 · 공식 원문 참고",950)
+        if len(all_headings)>count:
+            summary+=f"\n… 외 {len(all_headings)-count}개 항목은 원문 참고"
+        if any(not row.get("headings") for row in rows) and all_headings:
+            summary+="\n일부 공지의 소제목 미확인"
+        if any(row.get("headings_stale") for row in rows):
+            summary+="\n일부 상세 정보 갱신 실패 · 이전 소제목 표시"
+        links=patch_links(rows[:6])
+        card.description=f"{date}\n\n**주요 수정 내역**\n{summary}\n\n**전체 패치노트 보기**\n{links}"
+        # Keep Discord's 6,000 aggregate embed character limit safe even for unusually long URLs.
+        if len(card.description)>1800:
+            card.description=f"{date}\n\n**주요 수정 내역**\n{bounded(bullets[:6],'수정 내역 미확인 · 공식 원문 참고',650)}\n\n{linked(rows[0],'전체 패치노트 보기')}"
+        result.append(card)
+    return result
+
+def render(kind,payload,updated,now,failed=False):
+    e=base_embed(kind,updated,failed)
+    if payload is None:
+        e.description="아직 수집된 정보가 없습니다. API 연결 및 설정을 확인해 주세요."
+        return [e]
+    if kind=="server": return render_server(e,payload,now)
+    if kind=="sunday": return render_sunday(e,payload,now)
+    if kind=="event": return render_events(e,payload,now)
+    if kind=="update": return render_updates(e,payload)
+    if kind=="maintenance": return render_maintenance(e,payload,now)
+    raise ValueError(kind)
