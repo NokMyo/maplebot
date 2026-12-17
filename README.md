@@ -1,4 +1,4 @@
-# Maplebot v1.1.0
+# 도빵선생 디스코드 앱 v1.1.0
 
 메이플스토리(KMS) 디스코드 고정 정보 상황판. 하나의 메시지를 채널에 설치한 후 자동으로 수정합니다. 별도 웹 서버나 AI API가 필요하지 않습니다.
 
@@ -12,7 +12,7 @@
 
 ## 설치 (Debian/Linux, Python 3.10 이상)
 
-1. [Discord Developer Portal](https://discord.com/developers/applications)에서 애플리케이션과 봇을 생성하세요. Bot 토큰은 비공개로 보관합니다.
+1. [Discord Developer Portal](https://discord.com/developers/applications)에서 애플리케이션과 봇을 생성하고 이름을 `도빵선생 디스코드 앱`으로 설정하세요. Bot 토큰은 비공개로 보관합니다.
 2. 설치 링크 설정에 `bot`, `applications.commands` 스코프를 포함하고 원하는 디스코드 서버에 초대합니다. 특권 인텐트는 필요 없습니다.
 3. 봇에 채널 보기, 메시지 보내기, 링크 첨부(Embed Links), 메시지 기록 읽기, 메시지 고정 권한(서버/Discord 버전에 따라 메시지 관리 권한)을 부여하세요. 관리자 권한 전체를 부여할 필요는 없습니다.
 4. [NEXON Open API](https://openapi.nexon.com/)에서 애플리케이션 API 키를 발급받으세요. 서버 상태판만 사용할 경우 넥슨 키는 생략할 수 있습니다.
@@ -55,7 +55,7 @@ python -m maplebot.bot
 
 ```ini
 [Unit]
-Description=Maplebot
+Description=도빵선생 디스코드 앱
 After=network-online.target
 Wants=network-online.target
 

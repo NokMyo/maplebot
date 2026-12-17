@@ -30,7 +30,7 @@ async def publish_board(store,guild,kind,channel,embeds):
         await message.edit(embeds=embeds,allowed_mentions=MENTIONS)
     if not message.pinned:
         # Pin permission can be removed later; retain the same message either way.
-        try: await message.pin(reason="Maplebot 고정 상황판")
+        try: await message.pin(reason="도빵선생 디스코드 앱 고정 상황판")
         except discord.Forbidden: log.warning("Cannot pin board %s",message.id)
     return message
 
@@ -164,7 +164,7 @@ class MapleBot(discord.Client):
         try:
             channel=await self.channel_for(row[2])
             message=await channel.fetch_message(row[3])
-            if message.pinned: await message.unpin(reason="Maplebot 상황판 설치 해제")
+            if message.pinned: await message.unpin(reason="도빵선생 디스코드 앱 상황판 설치 해제")
             await message.edit(content="자동 갱신이 중지된 상황판입니다.",embeds=[])
         except (discord.HTTPException,ValueError): log.warning("Could not retire previous dashboard")
 
