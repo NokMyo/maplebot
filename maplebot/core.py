@@ -91,6 +91,47 @@ def official_page(url):
     p=urlsplit(url or "")
     return p.scheme=="https" and p.hostname in {"maplestory.nexon.com","m.maplestory.nexon.com"} and not p.username and not p.password
 
+class SundayPage(HTMLParser):
+    """Extract official event title links and the explicitly stated article period."""
+    def __init__(self):
+        super().__init__()
+        self.links=[]; self.href=None; self.link_text=[]
+        self.period=[]; self.in_period=False
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs)
+        if tag=="a":
+            self.href=a.get("href"); self.link_text=[]
+        if tag=="span" and "event_date" in (a.get("class") or "").split():
+            self.in_period=True
+    def handle_data(self,data):
+        if self.href: self.link_text.append(data)
+        if self.in_period: self.period.append(data)
+    def handle_endtag(self,tag):
+        if tag=="a" and self.href:
+            title=" ".join("".join(self.link_text).split())
+            url=urljoin("https://maplestory.nexon.com/",self.href)
+            if is_sunday({"title":title}) and official_page(url):
+                self.links.append((title,url))
+            self.href=None
+        if tag=="span" and self.in_period: self.in_period=False
+
+def sunday_links(html,section):
+    page=SundayPage(); page.feed(html); page.close()
+    links=[]
+    for title,url in page.links:
+        match=re.fullmatch(r"/News/Event/"+re.escape(section)+r"/(\d+)",urlsplit(url).path,re.I)
+        if match and (title,url) not in links: links.append((title,url))
+    return links
+
+def sunday_article(html,title,url):
+    page=SundayPage(); page.feed(html); page.close()
+    dates=re.findall(r"(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일\s*(\d{1,2})시\s*(\d{1,2})분"," ".join(page.period))
+    if len(dates)!=2: raise ValueError("썬데이 메이플 기간 미확인")
+    start,end=(datetime(*map(int,d),tzinfo=KST) for d in dates)
+    if end<start: raise ValueError("썬데이 메이플 기간 오류")
+    return {"title":title,"url":url,"notice_id":int(urlsplit(url).path.rsplit("/",1)[-1]),
+            "date_event_start":start.isoformat(),"date_event_end":end.isoformat()}
+
 class Posters(HTMLParser):
     def __init__(self, article_only):
         super().__init__()

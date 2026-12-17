@@ -2,7 +2,8 @@
 import asyncio
 from datetime import datetime
 import aiohttp
-from .core import KST, INTERVALS, select_sunday, poster_urls, official_page, patch_groups, patch_headings
+from .core import (KST, INTERVALS, select_sunday, poster_urls, official_page, patch_groups,
+                   patch_headings, event_status, sunday_links, sunday_article)
 
 MAPLESTATUS="https://maplestatus.info/api/games/maplestory/korea/worlds/servers"
 NEXON="https://open.api.nexon.com/maplestory/v1"
@@ -18,10 +19,10 @@ class Sources:
     async def nexon(self,path):
         if not self.key: raise RuntimeError("NEXON_API_KEY 미설정")
         return await self.json(f"{NEXON}/{path}",{"x-nxopen-api-key":self.key})
-    async def events(self):
+    async def events(self,force=False):
         async with self.events_lock:
             now=datetime.now(KST)
-            if self.events_cache and (now-self.events_cache[0]).total_seconds()<INTERVALS["event"]:
+            if not force and self.events_cache and (now-self.events_cache[0]).total_seconds()<INTERVALS["event"]:
                 return self.events_cache[1]
             rows=self.rows(await self.nexon("notice-event"),"event_notice")
             self.events_cache=(now,rows)
@@ -90,18 +91,52 @@ class Sources:
             return {**row,"headings":[]}
         tasks=[enrich(row,i==0) for i,(_,notices) in enumerate(groups) for row in notices]
         return await asyncio.gather(*tasks)
-    async def fetch(self,kind):
+    async def official_sunday(self,section):
+        # Search the official event listing; newest entries are first.
+        # Use the article's explicit period, never an assumed time.
+        url=f"https://maplestory.nexon.com/News/Event/{section}"
+        async with self.session.get(url,params={"search":"썬데이"},allow_redirects=False) as r:
+            if r.status!=200: raise RuntimeError(f"썬데이 목록 HTTP {r.status}")
+            links=sunday_links(await r.text(),section)
+        if not links: return None
+        title,url=links[0]
+        async with self.session.get(url,allow_redirects=False) as r:
+            if r.status!=200: raise RuntimeError(f"썬데이 공지 HTTP {r.status}")
+            html=await r.text()
+        return {"event":sunday_article(html,title,url),"images":poster_urls(html,article_only=True)}
+
+    async def fetch(self,kind,force=False):
         if kind=="server": return await self.json(MAPLESTATUS)
         if kind=="maintenance": return self.rows(await self.nexon("notice"),"notice")
         if kind=="update": return await self.updates()
-        rows=await self.events()
-        if kind=="event": return rows
+        if kind=="event": return await self.events(force)
         if kind!="sunday": raise ValueError(kind)
+        api_error=None
+        try:
+            rows=await self.events(force)
+        except (aiohttp.ClientError,RuntimeError,ValueError,TimeoutError) as exc:
+            rows=[]; api_error=exc
         now=datetime.now(KST)
         row=select_sunday(rows,now)
         old=self.store.get_snapshot("sunday")
-        if row is None and old: return old[0]
-        if row is None: return {"event":None,"images":[]}
+        if row is None or event_status(row,now) not in {"진행 중","진행 예정"}:
+            # A new installation has no previous snapshot. Search official
+            # current and closed listings if the API lacks an active Sunday.
+            results=await asyncio.gather(self.official_sunday("Ongoing"),self.official_sunday("Closed"),return_exceptions=True)
+            public=[result for result in results if isinstance(result,dict)]
+            errors=[result for result in results if isinstance(result,Exception)]
+            if row is None and not public and errors: raise errors[0]
+            if row is None and not public and api_error: raise api_error
+            candidates=public+([{"event":row,"images":None}] if row else [])
+            if old and old[0].get("event"): candidates.append(old[0])
+            selected=select_sunday([p["event"] for p in candidates],now)
+            if selected is None: return {"event":None,"images":[]}
+            chosen=next(p for p in candidates if p["event"] is selected)
+            if chosen["images"] is not None:
+                if not chosen["images"] and old and (old[0].get("event") or {}).get("notice_id")==selected.get("notice_id"):
+                    return {**chosen,"images":old[0].get("images",[])}
+                return chosen
+            row=selected
         try:
             images=await self.posters(row)
         except (aiohttp.ClientError,RuntimeError,ValueError,TimeoutError):

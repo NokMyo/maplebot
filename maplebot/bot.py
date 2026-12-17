@@ -65,7 +65,7 @@ class MapleBot(discord.Client):
         if force or not last or (now-last).total_seconds()>=INTERVALS[kind]:
             self.last_attempt[kind]=now
             try:
-                payload=await self.sources.fetch(kind)
+                payload=await self.sources.fetch(kind,force=force)
                 # Validate and render before persisting: malformed responses cannot poison the cache.
                 render(kind,payload,now,now)
                 self.store.put_snapshot(kind,payload,now)
@@ -117,12 +117,13 @@ class MapleBot(discord.Client):
                 await interaction.followup.send("봇에 채널 보기, 메시지 보내기, 링크 첨부, 메시지 기록 읽기 권한이 필요합니다.",ephemeral=True); return
             async with self.lock:
                 old=next((r for r in self.store.boards() if r[:2]==(guild.id,종류.value)),None)
-                embeds=await self.snapshot(종류.value)
+                embeds=await self.snapshot(종류.value,force=True)
                 message=await publish_board(self.store,guild.id,종류.value,채널,embeds)
                 if old and old[2]!=채널.id:
                     await self.retire(old)
                 note=" (메시지 고정 권한 확인 필요)" if not message.pinned else ""
-                await interaction.followup.send(f"{종류.name} 설치: {message.jump_url}{note}",ephemeral=True)
+                status="정보 조회 실패 · 자동 갱신 시 재시도" if self.failed.get(종류.value) else "최신 조회 정보 표시"
+                await interaction.followup.send(f"{종류.name} 설치 완료 · {status}\n{message.jump_url}{note}",ephemeral=True)
         @self.tree.command(name="제거",description="선택한 상황판 자동 갱신을 중지합니다.")
         @app_commands.guild_only()
         @app_commands.default_permissions(manage_guild=True)

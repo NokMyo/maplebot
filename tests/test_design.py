@@ -130,4 +130,67 @@ class PatchSourceTests(unittest.IsolatedAsyncioTestCase):
             if "maplestory.nexon.com" in url:
                 self.assertNotIn("x-nxopen-api-key",kw.get("headers",{}))
 
+class SundaySession:
+    def __init__(self,rows,ongoing=""):
+        self.rows=rows; self.calls=[]; self.ongoing=ongoing
+    def get(self,url,**kwargs):
+        self.calls.append((url,kwargs))
+        if url.endswith("/notice-event"):
+            return FakeResponse({"event_notice":self.rows})
+        if url.endswith("/News/Event/Ongoing"):
+            return FakeResponse(self.ongoing)
+        if url.endswith("/News/Event/Closed"):
+            return FakeResponse('<div class="event_board"><ul><li><dl><dt><a href="/News/Event/Closed/1425?search=x"><img alt="종료된 이벤트 섬네일"></a></dt><dd class="data"><p><a href="/News/Event/Closed/1425?search=x"><em class="event_listMt"><em class="modify_common">수정</em> 썬데이 메이플</em></a></p></dd><dd class="date"><p>2026.12.13 ~ 2026.12.13</p></dd></dl></li></ul></div>')
+        if "/News/Event/Closed/1425" in url:
+            return FakeResponse('<p class="qs_title"><span>수정 썬데이 메이플</span></p><span class="event_date">2026년 12월 13일 00시 00분 ~ 2026년 12월 13일 23시 59분</span><div class="new_board_con"><img src="https://lwi.nexon.com/maplestory/2026/previous.png"></div>')
+        if url.endswith("/notice-event/detail"):
+            return FakeResponse({"contents":"<img src=\"https://lwi.nexon.com/maplestory/2026/next.png\">"})
+        raise AssertionError(url)
+
+class SundaySourceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cold_start_uses_closed_official_event_when_api_has_no_sunday(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from maplebot.core import Store
+        from unittest.mock import patch
+        session=SundaySession([])
+        with TemporaryDirectory() as d, Store(Path(d)/"db") as store, patch("maplebot.sources.datetime") as clock:
+            clock.now.return_value=NOW
+            result=await Sources(session,"test-key",store).fetch("sunday")
+        self.assertEqual(result["event"]["date_event_start"],"2026-12-13T00:00:00+09:00")
+        embed=render("sunday",result,NOW,NOW)[0]
+        self.assertIn("종료",embed.description)
+        self.assertIn("다음 공지 공개 대기 중",embed.description)
+        self.assertEqual(embed.image.url,"https://lwi.nexon.com/maplestory/2026/previous.png")
+        for url,kwargs in session.calls:
+            if "maplestory.nexon.com" in url:
+                self.assertNotIn("x-nxopen-api-key",kwargs.get("headers",{}))
+
+    async def test_force_refresh_bypasses_event_list_cache(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from maplebot.core import Store
+        session=SundaySession([event("이전 이벤트",-1,5,1)])
+        with TemporaryDirectory() as d, Store(Path(d)/"db") as store:
+            source=Sources(session,"test-key",store)
+            await source.fetch("event")
+            session.rows=[event("최신 이벤트",-1,5,2)]
+            result=await source.fetch("event",force=True)
+        self.assertEqual(result[0]["title"],"최신 이벤트")
+
+    async def test_new_sunday_replaces_previous_closed_snapshot(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from maplebot.core import Store
+        from unittest.mock import patch
+        next_row=event("썬데이 메이플",2,3,7)
+        session=SundaySession([next_row])
+        with TemporaryDirectory() as d, Store(Path(d)/"db") as store, patch("maplebot.sources.datetime") as clock:
+            clock.now.return_value=NOW
+            store.put_snapshot("sunday",{"event":event("썬데이 메이플",-5,-4,6),"images":["https://lwi.nexon.com/maplestory/2026/previous.png"]},NOW)
+            payload=await Sources(session,"test-key",store).fetch("sunday",force=True)
+        embed=render("sunday",payload,NOW,NOW)[0]
+        self.assertIn("진행 예정",embed.description)
+        self.assertEqual(embed.image.url,"https://lwi.nexon.com/maplestory/2026/next.png")
+
 if __name__=="__main__":unittest.main()

@@ -1,14 +1,16 @@
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from maplebot.core import KST, Store
 from maplebot.boards import render
-from maplebot.bot import publish_board
+from maplebot.bot import MapleBot, publish_board
+from types import SimpleNamespace
+import discord
 NOW=datetime(2026,12,18,12,tzinfo=KST)
 class Message:
     def __init__(self,i): self.id=i; self.pinned=False; self.edits=0
-    async def edit(self,**kw): self.edits+=1
+    async def edit(self,**kw): self.edits+=1; self.embeds=kw.get("embeds",[])
     async def pin(self,**kw): self.pinned=True
     async def unpin(self,**kw): self.pinned=False
 class Channel:
@@ -16,7 +18,7 @@ class Channel:
     def __init__(self): self.messages={}; self.sends=0
     async def send(self,**kw):
         self.sends+=1
-        m=Message(self.sends); self.messages[m.id]=m; return m
+        m=Message(self.sends); m.embeds=kw.get("embeds",[]); m.jump_url="https://discord.com/channels/1/2/3"; self.messages[m.id]=m; return m
     async def fetch_message(self,i): return self.messages[i]
 class BoardTests(unittest.IsolatedAsyncioTestCase):
     async def test_repeat_publishing_edits_same_pinned_message(self):
@@ -45,3 +47,34 @@ class BoardTests(unittest.IsolatedAsyncioTestCase):
         e=render("sunday",{"event":row,"images":[url]},NOW,NOW)[0].to_dict()
         self.assertEqual(e["image"]["url"],url)
         self.assertIn("진행 예정",e["description"])
+
+class InstallTests(unittest.IsolatedAsyncioTestCase):
+    async def test_install_refreshes_even_when_recent_snapshot_exists(self):
+        now=datetime.now(KST)
+        old={"title":"이전 이벤트","date_event_start":(now-timedelta(days=1)).isoformat(),"date_event_end":(now+timedelta(days=1)).isoformat()}
+        fresh={**old,"title":"최신 이벤트"}
+        class Source:
+            async def fetch(self,kind,**kwargs): return [fresh]
+        class Response:
+            async def defer(self,**kwargs): pass
+        class Followup:
+            async def send(self,content,**kwargs): self.content=content
+        with tempfile.TemporaryDirectory() as d:
+            bot=MapleBot("test-key",Path(d)/"db")
+            try:
+                bot.sources=Source()
+                bot.store.put_snapshot("event",[old],now)
+                bot.last_attempt["event"]=now
+                channel=Channel()
+                guild=SimpleNamespace(id=1,me=object())
+                channel.guild=guild
+                channel.permissions_for=lambda member: discord.Permissions(view_channel=True,send_messages=True,embed_links=True,read_message_history=True)
+                interaction=SimpleNamespace(guild=guild,response=Response(),followup=Followup())
+                await bot.tree.get_command("설치").callback(interaction,discord.app_commands.Choice(name="이벤트",value="event"),channel)
+                message=channel.messages[1]
+                self.assertIn("최신 이벤트",message.embeds[0].description)
+                self.assertNotIn("이전 이벤트",message.embeds[0].description)
+                self.assertTrue(message.pinned)
+                self.assertIn("설치 완료",interaction.followup.content)
+            finally:
+                await bot.close()
