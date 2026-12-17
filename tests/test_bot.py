@@ -30,6 +30,12 @@ class BoardTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(original.edits,1)
             self.assertTrue(original.pinned)
             self.assertEqual(db.boards(),[(1,"event",2,original.id)])
+    async def test_successful_nexon_boards_have_no_routine_footer(self):
+        for kind,payload in (("event",[]),("update",[]),("maintenance",[]),("sunday",{"event":None,"images":[]})):
+            with self.subTest(kind=kind):
+                e=render(kind,payload,NOW,NOW)[0].to_dict()
+                self.assertNotIn("footer",e)
+                self.assertNotIn("timestamp",e)
     async def test_stale_data_is_not_presented_as_live(self):
         e=render("event",[],NOW,NOW,failed=True)[0].to_dict()
         self.assertIn("갱신 실패",e["footer"]["text"])

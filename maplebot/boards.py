@@ -14,10 +14,13 @@ def linked(row):
     return f"[{title}]({url})" if official_page(url) else title
 
 def render(kind,payload,updated,now,failed=False):
-    e=discord.Embed(title=TITLES[kind],color=0xd97706 if failed else 0x378463,timestamp=updated)
-    footer=f"출처: {SOURCES[kind]} · 마지막 수집"
-    if failed: footer+=" · 갱신 실패 (이전 데이터)"
-    e.set_footer(text=footer)
+    e=discord.Embed(title=TITLES[kind],color=0xd97706 if failed else 0x378463)
+    if kind=="server":
+        e.set_footer(text=SOURCES[kind])
+    if failed:
+        e.set_footer(text=("갱신 실패 · 마지막 정상 수집" if updated else "갱신 실패 · 수집 데이터 없음")
+                          + (" · MapleStatus.info (비공식)" if kind=="server" else ""))
+        e.timestamp=updated
     if payload is None:
         e.description="아직 수집된 정보가 없습니다. API 연결 및 설정을 확인해 주세요."
         e.color=0xd97706
