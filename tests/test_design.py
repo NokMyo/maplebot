@@ -113,13 +113,12 @@ class DesignTests(unittest.TestCase):
             self.assertIn("이벤트",e.description)
             self.assertIn("공식 업데이트 목록",e.description)
 
-    def test_sunday_keeps_up_to_ten_original_posters_and_indicates_overflow(self):
+    def test_sunday_keeps_first_original_poster(self):
         row=event("썬데이 메이플",2,3,7)
         images=[f"https://lwi.nexon.com/maplestory/2026/poster{i}.png" for i in range(12)]
         embeds=render("sunday",{"event":row,"images":images},NOW,NOW)
-        self.assertEqual([e.image.url for e in embeds],images[:10])
-        self.assertIn("외 2장",embeds[0].description)
-        self.assertIn("공식 이벤트 페이지",embeds[0].description)
+        self.assertEqual([e.image.url for e in embeds],images[:1])
+        self.assertEqual(embeds[0].url,row["url"])
 
     def test_no_invented_update_details_for_unavailable_article(self):
         rows=[notice("1.2.422","2026-12-17T09:00:00+09:00",2,[])]
@@ -131,11 +130,11 @@ class DesignTests(unittest.TestCase):
         url="https://lwi.nexon.com/maplestory/2026/poster.png"
         e=render("sunday",{"event":row,"images":[url]},NOW,NOW)[0].to_dict()
         self.assertEqual(e["color"],0xE8B66A)
-        self.assertIn("진행 예정",e["description"])
+        self.assertIn("최신",e["description"])
         self.assertEqual(e["image"]["url"],url)
         self.assertIn("12월 20일 일요일",e["description"])
         self.assertIn("\n12:00 ~ 12월 21일 월요일 12:00",e["description"])
-        self.assertIn("공식 이벤트 페이지",e["description"])
+        self.assertEqual(e["url"],row["url"])
     def test_maintenance_expired_window_not_claimed_complete(self):
         row={"title":"12/18(금) 서버 점검(03:00~09:00)","date":"2026-12-17T00:00:00+09:00","url":"https://maplestory.nexon.com/News/Notice/123"}
         e=render("maintenance",[row],NOW,NOW)[0].to_dict()
@@ -227,8 +226,7 @@ class SundaySourceTests(unittest.IsolatedAsyncioTestCase):
             result=await Sources(session,"test-key",store).fetch("sunday")
         self.assertEqual(result["event"]["date_event_start"],"2026-12-13T00:00:00+09:00")
         embed=render("sunday",result,NOW,NOW)[0]
-        self.assertIn("종료",embed.description)
-        self.assertIn("다음 공지 공개 대기 중",embed.description)
+        self.assertIn("1주 전",embed.description)
         self.assertEqual(embed.image.url,"https://lwi.nexon.com/maplestory/2026/previous.png")
         for url,kwargs in session.calls:
             if "maplestory.nexon.com" in url:
@@ -258,7 +256,7 @@ class SundaySourceTests(unittest.IsolatedAsyncioTestCase):
             store.put_snapshot("sunday",{"event":event("썬데이 메이플",-5,-4,6),"images":["https://lwi.nexon.com/maplestory/2026/previous.png"]},NOW)
             payload=await Sources(session,"test-key",store).fetch("sunday",force=True)
         embed=render("sunday",payload,NOW,NOW)[0]
-        self.assertIn("진행 예정",embed.description)
+        self.assertIn("최신",embed.description)
         self.assertEqual(embed.image.url,"https://lwi.nexon.com/maplestory/2026/next.png")
 
 if __name__=="__main__":unittest.main()
