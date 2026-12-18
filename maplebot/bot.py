@@ -11,6 +11,9 @@ from discord.ext import tasks
 from .core import TITLES, INTERVALS, KST, Store
 from .boards import render
 from .sources import Sources
+from .update_control import (Control, GitRelease, UpdateError, is_owner, rollback_target,
+                             read_json, write_json)
+import time
 
 log=logging.getLogger("maplebot")
 KINDS=[app_commands.Choice(name=v,value=k) for k,v in TITLES.items()]
@@ -43,15 +46,25 @@ class MapleBot(discord.Client):
         self.lock=asyncio.Lock()
         self.last_attempt={}
         self.failed={}
+        update_root=os.environ.get("MAPLEBOT_UPDATE_ROOT")
+        self.boot_id=os.environ.get("MAPLEBOT_BOOT_ID")
+        self.release_sha=os.environ.get("MAPLEBOT_RELEASE_SHA")
+        self.update_control=Control(Path(update_root)) if update_root and self.boot_id else None
+        self.owner_id=None
+        self.tree.interaction_check=self.command_gate
         self.install_commands()
     async def setup_hook(self):
         self.http_session=aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20),trust_env=True,
                                                 headers={"User-Agent":"Maplebot/1.1 (Discord dashboard)"})
         self.sources=Sources(self.http_session,self.key,self.store)
+        if self.update_control:
+            await self.refresh_owner()
         await self.tree.sync()
         self.refresh_loop.start()
+        if self.update_control: self.update_report_loop.start()
     async def close(self):
         self.refresh_loop.cancel()
+        self.update_report_loop.cancel()
         if hasattr(self,"http_session"): await self.http_session.close()
         self.store.close()
         await super().close()
@@ -97,9 +110,131 @@ class MapleBot(discord.Client):
             try: await self.refresh_boards(self.store.boards())
             except Exception: log.exception("Dashboard refresh loop")
     @refresh_loop.before_loop
-    async def before_refresh(self): await self.wait_until_ready()
+    async def before_refresh(self): await self.wait_active()
+
+    def active_release(self):
+        if not self.update_control or not self.release_sha: return True
+        try: return self.update_control.load()["active"]==self.release_sha
+        except (UpdateError,OSError,ValueError): return False
+
+    async def wait_active(self):
+        await self.wait_until_ready()
+        while not self.active_release(): await asyncio.sleep(0.25)
+
+    async def command_gate(self,interaction):
+        if self.active_release(): return True
+        await interaction.response.send_message("새 실행 버전 검증 중입니다. 잠시 후 다시 시도하세요.",ephemeral=True)
+        return False
+
+    async def on_ready(self):
+        if self.update_control and self.boot_id:
+            write_json(self.update_control.ready,{"boot":self.boot_id})
+        log.info("도빵선생 디스코드 앱 준비 완료")
+
+    async def on_disconnect(self):
+        if self.update_control and self.boot_id:
+            ready=read_json(self.update_control.ready)
+            if ready and ready.get("boot")==self.boot_id:
+                self.update_control.ready.unlink(missing_ok=True)
+
+    async def refresh_owner(self):
+        try:
+            info=await asyncio.wait_for(self.application_info(),timeout=10)
+            self.owner_id=info.team.owner_id if info.team else info.owner.id
+        except (discord.HTTPException,TimeoutError):
+            self.owner_id=None
+            log.warning("Application owner lookup failed; update authorization denied.")
+        return self.owner_id
+
+    async def request_update(self,interaction,kind):
+        if not self.update_control:
+            await interaction.response.send_message("자체 업데이트를 사용하려면 운영 서버에서 launcher.py로 시작해야 합니다.",ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        owner=await self.refresh_owner()
+        if not is_owner(interaction.user.id,owner):
+            message="봇 소유자만 실행할 수 있습니다. 소유자 조회 실패 시에도 실행하지 않습니다."
+        else:
+            try:
+                self.update_control.queue(kind,interaction.user.id,owner)
+                action="업데이트" if kind=="update" else "롤백"
+                message=f"{action} 요청 접수 · 정상 검증 후 재시작합니다. 결과는 DM 또는 /버전에서 확인하세요."
+            except UpdateError as exc:
+                message=str(exc)
+        await interaction.followup.send(message,ephemeral=True)
+
+    async def version_status(self,interaction):
+        version_file=Path(__file__).resolve().parent.parent/"VERSION"
+        version=version_file.read_text().strip() if version_file.exists() else "미확인"
+        lines=[f"**도빵선생 디스코드 앱 v{version}**"]
+        active=os.environ.get("MAPLEBOT_RELEASE_SHA")
+        if active: lines.append(f"현재 커밋: `{active[:7]}`")
+        if not self.update_control:
+            lines.append("자체 업데이트: 런처 실행 필요")
+            await interaction.response.send_message("\n".join(lines),ephemeral=True)
+            return
+        if not is_owner(interaction.user.id,self.owner_id):
+            await interaction.response.send_message("\n".join(lines),ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            state=self.update_control.load()
+            repo=GitRelease(self.update_control.directory.parent)
+            busy=bool(state.get("pending") or self.update_control.request.exists())
+            if busy:
+                lines.append("업데이트/복구 처리 중")
+            else:
+                try:
+                    latest=await asyncio.to_thread(repo.latest)
+                    latest_version=await asyncio.to_thread(repo.version,latest)
+                    current=active or state["active"]
+                    lines.append(f"최신 버전: v{latest_version} (`{latest[:7]}`) · "+("최신 상태" if latest==current else "업데이트 가능"))
+                except UpdateError:
+                    lines.append("최신 버전 조회 실패 · GitHub 접근 권한 확인")
+            try:
+                previous=rollback_target(state,time.time())
+                previous_version=await asyncio.to_thread(repo.version,previous)
+                lines.append(f"복구 가능 버전: v{previous_version} · <t:{int(state['rollback_until'])}:R>까지")
+            except UpdateError:
+                lines.append("복구 가능한 이전 버전 없음")
+            if state.get("result"):
+                lines.append(f"최근 작업: {state['result']['message']}")
+        except UpdateError as exc:
+            lines.append(str(exc))
+        await interaction.followup.send("\n".join(lines),ephemeral=True)
+
+    async def notify_update_result(self):
+        if not self.update_control: return
+        result=self.update_control.load().get("result")
+        if not result or (read_json(self.update_control.ack) or {}).get("id")==result["id"]:
+            return
+        delivered=False
+        try:
+            user=await self.fetch_user(result["user"])
+            await user.send("**도빵선생 디스코드 앱**\n"+result["message"],allowed_mentions=MENTIONS)
+            delivered=True
+        except discord.HTTPException:
+            log.warning("Update result DM unavailable; use /버전.")
+        write_json(self.update_control.ack,{"id":result["id"],"delivered":delivered})
+
+    @tasks.loop(seconds=5)
+    async def update_report_loop(self):
+        try: await self.notify_update_result()
+        except (UpdateError,OSError,ValueError):
+            log.warning("Update result could not be read.")
+    @update_report_loop.before_loop
+    async def before_update_report(self): await self.wait_active()
 
     def install_commands(self):
+        @self.tree.command(name="버전",description="현재 앱 버전과 소유자의 업데이트 상태를 확인합니다.")
+        async def version(interaction:discord.Interaction):
+            await self.version_status(interaction)
+        @self.tree.command(name="업데이트",description="앱을 GitHub 최신 코드로 업데이트합니다. 소유자 전용입니다.")
+        async def update(interaction:discord.Interaction):
+            await self.request_update(interaction,"update")
+        @self.tree.command(name="롤백",description="최근 업데이트 24시간 이내에 이전 버전으로 복구합니다. 소유자 전용입니다.")
+        async def rollback(interaction:discord.Interaction):
+            await self.request_update(interaction,"rollback")
         @self.tree.command(name="설치",description="선택한 정보 상황판을 채널에 설치합니다.")
         @app_commands.guild_only()
         @app_commands.default_permissions(manage_guild=True)

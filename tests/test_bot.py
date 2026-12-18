@@ -78,3 +78,100 @@ class InstallTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("설치 완료",interaction.followup.content)
             finally:
                 await bot.close()
+
+class UpdateCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_application_owner_can_enqueue_update_and_rollback(self):
+        from maplebot.update_control import Control, initial_state, read_json
+        import time
+        class Response:
+            async def send_message(self,content,**kwargs): self.content=content
+            async def defer(self,**kwargs): pass
+        class Followup:
+            async def send(self,content,**kwargs): self.content=content
+        with tempfile.TemporaryDirectory() as d:
+            bot=MapleBot("key",Path(d)/"db")
+            try:
+                bot.update_control=Control(Path(d)/".updates")
+                state=initial_state("b"*40)
+                state.update(previous="a"*40,rollback_until=time.time()+3600)
+                bot.update_control.save(state)
+                bot.owner_id=42
+                async def application_info(): return SimpleNamespace(team=None,owner=SimpleNamespace(id=42))
+                bot.application_info=application_info
+                for command in ("업데이트","롤백"):
+                    denied=SimpleNamespace(user=SimpleNamespace(id=12),response=Response(),followup=Followup())
+                    await bot.tree.get_command(command).callback(denied)
+                    self.assertIn("소유자",denied.followup.content)
+                    self.assertFalse(bot.update_control.request.exists())
+                allowed=SimpleNamespace(user=SimpleNamespace(id=42),response=Response(),followup=Followup())
+                await bot.tree.get_command("롤백").callback(allowed)
+                self.assertIn("접수",allowed.followup.content)
+                self.assertEqual(read_json(bot.update_control.request)["kind"],"rollback")
+                self.assertEqual(read_json(bot.update_control.request)["user"],42)
+            finally: await bot.close()
+
+    async def test_ready_and_result_notification_are_persisted(self):
+        from maplebot.update_control import Control, initial_state, read_json
+        with tempfile.TemporaryDirectory() as d:
+            bot=MapleBot("key",Path(d)/"db")
+            try:
+                c=bot.update_control=Control(Path(d)/".updates")
+                c.save(initial_state("a"*40))
+                bot.boot_id="test-boot"
+                await bot.on_ready()
+                self.assertEqual(read_json(c.ready)["boot"],"test-boot")
+                c.queue("update",42,42); req=c.claim()
+                c.finish(c.load(),req,True,"업데이트 완료")
+                messages=[]
+                class User:
+                    async def send(self,message,**kw): messages.append(message)
+                async def fetch(user_id):
+                    self.assertEqual(user_id,42); return User()
+                bot.fetch_user=fetch
+                await bot.notify_update_result()
+                await bot.notify_update_result()
+                self.assertEqual(len(messages),1)
+                self.assertIn("업데이트 완료",messages[0])
+                self.assertTrue(read_json(c.ack)["delivered"])
+            finally: await bot.close()
+
+    async def test_trial_worker_blocks_commands_until_launcher_commits_release(self):
+        from maplebot.update_control import Control, initial_state
+        class Response:
+            async def send_message(self,content,**kwargs): self.content=content
+        with tempfile.TemporaryDirectory() as d:
+            bot=MapleBot("key",Path(d)/"db")
+            try:
+                bot.update_control=Control(Path(d)/".updates")
+                state=initial_state("a"*40)
+                bot.update_control.save(state)
+                bot.release_sha="b"*40
+                interaction=SimpleNamespace(response=Response())
+                self.assertFalse(await bot.tree.interaction_check(interaction))
+                state["active"]="b"*40; bot.update_control.save(state)
+                self.assertTrue(await bot.tree.interaction_check(interaction))
+            finally: await bot.close()
+
+    async def test_application_owner_transfer_is_rechecked_on_request(self):
+        from maplebot.update_control import Control, initial_state
+        class Response:
+            async def send_message(self,content,**kwargs): self.content=content
+            async def defer(self,**kwargs): pass
+        class Followup:
+            async def send(self,content,**kwargs): self.content=content
+        with tempfile.TemporaryDirectory() as d:
+            bot=MapleBot("key",Path(d)/"db")
+            try:
+                c=bot.update_control=Control(Path(d)/".updates"); c.save(initial_state("a"*40))
+                bot.owner_id=42
+                async def application_info(): return SimpleNamespace(team=None,owner=SimpleNamespace(id=77))
+                bot.application_info=application_info
+                old=SimpleNamespace(user=SimpleNamespace(id=42),response=Response(),followup=Followup())
+                await bot.tree.get_command("업데이트").callback(old)
+                self.assertFalse(c.request.exists())
+                self.assertIn("소유자",old.followup.content)
+                new=SimpleNamespace(user=SimpleNamespace(id=77),response=Response(),followup=Followup())
+                await bot.tree.get_command("업데이트").callback(new)
+                self.assertTrue(c.request.exists())
+                self.assertIn("접수",new.followup.content)
+            finally: await bot.close()

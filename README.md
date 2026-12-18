@@ -1,4 +1,4 @@
-# 도빵선생 디스코드 앱 v1.1.1
+# 도빵선생 디스코드 앱 v1.2.0
 
 메이플스토리(KMS) 디스코드 고정 정보 상황판. 하나의 메시지를 채널에 설치한 후 자동으로 수정합니다. 별도 웹 서버나 AI API가 필요하지 않습니다.
 
@@ -26,13 +26,19 @@ pip install -r requirements.txt
 cp .env.example .env
 chmod 600 .env
 nano .env
-set -a
-. ./.env
-set +a
-python -m maplebot.bot
+python -u launcher.py
 ```
 
 비밀 키를 README, 소스, 커밋 또는 Discord 채팅에 넣지 마세요. 프로세스를 종료하면 자동 갱신도 중지됩니다.
+
+## 기존 MCSManager 설치에서 v1.2.0으로 전환 (최초 1회)
+
+1. MCSManager에서 도빵선생 인스턴스를 중지합니다.
+2. 기존 작업 디렉터리에서 `git status --short`를 확인합니다. 소스에 직접 넣은 키가 있다면 먼저 루트의 `.env`에 옮기고, 필요한 변경사항을 백업한 뒤 추적 파일의 로컬 수정 사항을 정리합니다. 실제 키를 커밋하지 마세요.
+3. `git pull --ff-only origin main` 및 `.venv/bin/pip install -r requirements.txt`를 실행합니다. `.env`가 없다면 `cp -n .env.example .env` 후 `chmod 600 .env`, `nano .env`로 설정합니다. 기존 DB 파일은 건드리지 않습니다.
+4. 인스턴스 기본 설정에서 **시작 명령**을 `./.venv/bin/python -u launcher.py`로 바꾸고, 작업 디렉터리는 기존 레포 루트로 유지합니다. 중지 명령은 Ctrl+C (`^C`)로 설정합니다. 시작합니다.
+
+런처는 깨끗한 Git checkout의 커밋을 별도 실행 폴더로 내보냅니다. 기존 `.env` 파일은 런처가 읽고 DB 경로는 기존 루트 기준 절대 경로로 고정합니다. 비공개 저장소인 경우 설치 서버에 GitHub 읽기 인증이 설정돼 있어야 합니다. 공개 저장소라면 GitHub 로그인은 필요 없습니다. 소스에 직접 하드코딩한 키로는 자체 업데이트를 지원하지 않습니다.
 
 ## 사용
 
@@ -46,6 +52,13 @@ python -m maplebot.bot
 - `/설정`: 설치 목록
 - `/새로고침`: 해당 Discord 서버의 상황판 재수집/갱신
 - `/제거 종류:서버 상태`: 자동 갱신 중지 및 이전 메시지의 고정 해제
+- `/버전`: 실행 버전 확인 (앱 소유자는 최신 버전, 최근 작업 결과, 복구 기한도 확인)
+- `/업데이트`: GitHub main의 최신 커밋을 검증 후 적용 (Discord 애플리케이션 소유자 전용)
+- `/롤백`: 마지막 성공한 업데이트 후 24시간 이내에 직전 실행 버전 복구 (소유자 전용)
+
+업데이트 중 기존 봇은 준비 작업을 계속 수행합니다. 새 버전의 소스, 독립 가상환경, 의존성 및 자동 테스트 검증이 끝난 후 재시작합니다. Discord 정상 연결에 실패하면 이전 실행 버전을 재시작하며 전환 직전의 SQLite 백업을 복원합니다. 수동 롤백은 코드와 실행 환경만 되돌리고 현재 DB 및 채널 설정을 유지합니다. 성공 시 24시간 복구 기한이 시작되며, 다른 업데이트가 성공하면 그 직전 버전으로 다시 설정됩니다. 첫 v1.2.0 가동 자체에는 이전 릴리스가 없으므로 다음 자체 업데이트가 성공한 뒤부터 롤백이 가능합니다. 결과 DM이 차단돼 있으면 `/버전` 및 콘솔에서 결과를 확인할 수 있습니다.
+
+릴리스, 상태 및 DB 백업은 `.updates/`에 저장되므로 실행 중 삭제하지 마세요. 업데이트는 지정된 레포 main만 허용하고 이전 커밋의 자손인지 확인합니다. 직접 실행(`python -m maplebot.bot`)은 기존 상황판 용도로는 지원하지만 업데이트 명령에는 런처가 필요합니다. 향후 릴리스는 직전 버전과 호환되는 DB 스키마 및 런처 프로토콜을 유지해야 합니다. 런처 자체를 변경하려면 운영 서버에서 중지 후 Git pull 및 수동 재시작이 필요합니다.
 
 설치 명령은 정기 갱신을 기다리지 않고 즉시 최신 데이터를 조회해 상황판을 게시합니다. 설치 완료 메시지에 상황판 링크와 정보 조회 결과를 표시합니다. 조회에 실패하면 마지막 정상 데이터 또는 실패 상태를 표시하고 정기 갱신 시 재시도합니다. 동일 종류를 같은 채널에 재설치하면 기존 메시지를 수정합니다. 다른 채널로 재설치하면 기존 메시지는 갱신 중지 표시로 바뀝니다. 고정 메시지가 삭제되면 새 메시지가 생성됩니다. SQLite에 메시지 ID와 마지막 정상 응답을 저장하므로 재시작 후에도 연결이 유지됩니다. DB 파일을 삭제하지 마세요. 여러 길드가 하나의 봇을 사용할 수 있습니다.
 
@@ -64,7 +77,7 @@ Type=simple
 User=maplebot
 WorkingDirectory=/opt/maplebot
 EnvironmentFile=/opt/maplebot/.env
-ExecStart=/opt/maplebot/.venv/bin/python -m maplebot.bot
+ExecStart=/opt/maplebot/.venv/bin/python -u launcher.py
 Restart=on-failure
 RestartSec=10
 
@@ -96,5 +109,5 @@ journalctl -u maplebot -f
 
 ```bash
 python -m unittest discover -s tests -v
-python -m compileall -q maplebot tests
+python -m compileall -q maplebot launcher.py tests
 ```
