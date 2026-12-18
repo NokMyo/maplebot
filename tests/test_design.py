@@ -20,51 +20,107 @@ def probe(id,name,state=1,age=0,value=137):
 class DesignTests(unittest.TestCase):
     def test_server_compact_and_does_not_show_cashshop_latency_as_world(self):
         payload=[{"info":{"_id":"scania","localized":{"ko":"스카니아"}},"data":[probe("cash-shop","Cash Shop",value=123)]},
-                 {"info":{"_id":"zenith","localized":{"ko":"제니스"}},"data":[probe("channel-1","Channel 1"),probe("cash-shop","Cash Shop",0,value=200)]}]
+                 {"info":{"_id":"zenith","localized":{"ko":"제니스"}},"data":[probe("channel-1","Channel 1"),probe("cash-shop","Cash Shop",0,value=200)]},
+                 {"info":{"_id":"login","name":"Login"},"data":[probe("login-1","Login",value=12)]},
+                 {"info":{"_id":"luna","localized":{"ko":"루나"}},"data":[probe("channel-1","Channel 1",value=19)]}]
         e=render("server",payload,NOW,NOW)[0].to_dict()
-        lines=e["description"].splitlines()
-        scania=next(l for l in lines if "스카니아" in l)
-        zenith=next(l for l in lines if "제니스" in l)
-        self.assertIn("⚪",scania)
-        self.assertNotIn("123",scania)
-        self.assertIn("🟢",zenith)
-        self.assertIn("137 ms",zenith)
-        self.assertNotIn("정상 1",zenith)
+        fields=e["fields"]
+        self.assertEqual(fields[0]["name"],"로그인 서버")
+        self.assertFalse(fields[0]["inline"])
+        self.assertIn("🟢 정상",fields[0]["value"])
+        self.assertIn("12 ms",fields[0]["value"])
+        self.assertTrue(fields[1]["inline"] and fields[2]["inline"])
+        self.assertIn("**스카니아**\n⚪ 미확인",fields[1]["value"])
+        self.assertIn("**루나**\n🟢",fields[1]["value"])
+        self.assertNotIn("123",fields[1]["value"])
+        self.assertIn("**제니스**\n🟢",fields[2]["value"])
+        self.assertIn("137 ms",fields[2]["value"])
+        self.assertFalse(fields[-1]["inline"])
+        self.assertIn("🟢 정상",fields[-1]["value"])
+        self.assertIn("수집된 채널 기준",fields[-1]["value"])
+        self.assertNotIn("footer",e)
         self.assertEqual(e["color"],0x63C9A0)
+        self.assertIn("maplestatus.info",e["url"])
+        failed=render("server",payload,NOW,NOW,failed=True)[0].to_dict()
+        self.assertIn("갱신 실패",failed["footer"]["text"])
+        self.assertNotIn("비공식",failed["footer"]["text"])
+
     def test_server_stale_or_empty_channels_are_unknown(self):
         payload=[{"info":{"_id":"example","name":"World"},"data":[probe("channel-1","Channel 1",age=600)]}]
         e=render("server",payload,NOW,NOW)[0].to_dict()
-        line=next(l for l in e["description"].splitlines() if "World" in l)
-        self.assertIn("⚪",line)
-        self.assertNotIn("137",line)
+        self.assertIn("미확인",e["fields"][0]["value"])
+        field=next(f["value"] for f in e["fields"] if "World" in f["value"])
+        self.assertIn("⚪",field)
+        self.assertNotIn("137",field)
+
+    def test_server_long_list_stays_within_discord_limits(self):
+        payload=[{"info":{"_id":str(i),"name":f"World{i}"+"A"*80},"data":[probe("channel-1","Channel 1")]} for i in range(100)]
+        embed=render("server",payload,NOW,NOW)[0]
+        self.assertLessEqual(len(embed),6000)
+        self.assertLessEqual(len(embed.fields),25)
+        self.assertTrue(all(len(field.value)<=1024 for field in embed.fields))
+        self.assertIn("외", " ".join(field.value for field in embed.fields))
+
     def test_event_sections_and_deadline_order(self):
         payload=[event("later",-2,30,1),event("soon two",-1,9,2),event("future",2,5,3),
                  event("soon one",-3,2,4),event("ended",-5,-1,5),event("썬데이 메이플",1,2,6)]
         e=render("event",payload,NOW,NOW)[0].to_dict()
         text=e["description"]
-        self.assertLess(text.index("곧 종료되는 이벤트"),text.index("진행 중인 이벤트"))
+        self.assertLess(text.index("**곧 종료**"),text.index("**진행 중**"))
         self.assertLess(text.index("soon one"),text.index("soon two"))
-        self.assertLess(text.index("진행 예정 이벤트"),text.index("future"))
+        self.assertLess(text.index("**진행 예정**"),text.index("future"))
         self.assertNotIn("ended",text)
         self.assertNotIn("썬데이 메이플",text)
-        self.assertIn("12.20 (일)",text)
+        self.assertIn("**[soon one](https://maplestory.nexon.com/News/Event/Ongoing/4)**\n12월 20일 종료",text)
+        self.assertIn("12월 20일 ~ 12월 23일",text)
+        self.assertIn("\n\n**[soon two]",text)
         self.assertNotIn("D-",text)
         self.assertEqual(e["color"],0xB6A4E8)
+
     def test_update_groups_versions_and_labels_only_newest(self):
+        oldest=notice("1.2.420","2026-11-01T09:00:00+09:00",5,["과거 수정"])
         old=notice("1.2.421","2026-12-01T09:00:00+09:00",1,["이전 수정"])
+        ignored=notice("1.2.419","2026-10-01T09:00:00+09:00",6,["오래된 수정"])
         new1=notice("1.2.422","2026-12-17T09:00:00+09:00",2,["새 수정","중복"])
         new2=notice("1.2.422","2026-12-17T09:00:00+09:00",3,["중복","이벤트 추가"],"이벤트")
-        embeds=render("update",[old,new2,new1],NOW,NOW)
-        self.assertEqual(len(embeds),2)
-        self.assertEqual(embeds[0].title,"1.2.422 · 최신")
-        self.assertEqual(embeds[1].title,"1.2.421")
-        self.assertIn("새 수정",embeds[0].description)
-        self.assertIn("이벤트 추가",embeds[0].description)
-        self.assertEqual(embeds[0].description.count("중복"),1)
-        self.assertIn("/2",embeds[0].description)
-        self.assertIn("/3",embeds[0].description)
-        self.assertEqual(int(embeds[0].color),0x86A9E8)
-        self.assertEqual(int(embeds[1].color),0x62666F)
+        embeds=render("update",[old,new2,oldest,new1,ignored],NOW,NOW,failed=True)
+        self.assertEqual([e.title for e in embeds],["1.2.420","1.2.421","1.2.422 · 최신"])
+        latest=embeds[-1]
+        self.assertIn("새 수정",latest.description)
+        self.assertIn("이벤트 추가",latest.description)
+        self.assertEqual(latest.description.count("중복"),1)
+        self.assertIn("/2",latest.description)
+        self.assertIn("/3",latest.description)
+        self.assertTrue(latest.description.startswith("2026.12.17\n"))
+        self.assertEqual(int(latest.color),0x86A9E8)
+        self.assertEqual(int(embeds[0].color),0x62666F)
+        self.assertIn("갱신 실패",latest.footer.text)
+    def test_patch_long_links_keep_warnings_and_fit_message_limit(self):
+        rows=[]
+        for version in ["1.2.420","1.2.421","1.2.422"]:
+            rows.extend([
+                {**notice(version,"2026-12-17T09:00:00+09:00",2,["수정"]*10),
+                 "url":"https://maplestory.nexon.com/News/Update/2?"+("x"*2100),"headings_stale":True},
+                {**notice(version,"2026-12-17T09:00:00+09:00",3,[],"이벤트"),
+                 "url":"https://maplestory.nexon.com/News/Update/3?"+("y"*2100)},
+            ])
+        embeds=render("update",rows,NOW,NOW)
+        self.assertLessEqual(sum(len(e) for e in embeds),6000)
+        for e in embeds:
+            self.assertIn("일부 공지의 소제목 미확인",e.description)
+            self.assertIn("이전 소제목 표시",e.description)
+            self.assertIn("컨텐츠",e.description)
+            self.assertIn("이벤트",e.description)
+            self.assertIn("공식 업데이트 목록",e.description)
+
+    def test_sunday_keeps_up_to_ten_original_posters_and_indicates_overflow(self):
+        row=event("썬데이 메이플",2,3,7)
+        images=[f"https://lwi.nexon.com/maplestory/2026/poster{i}.png" for i in range(12)]
+        embeds=render("sunday",{"event":row,"images":images},NOW,NOW)
+        self.assertEqual([e.image.url for e in embeds],images[:10])
+        self.assertIn("외 2장",embeds[0].description)
+        self.assertIn("공식 이벤트 페이지",embeds[0].description)
+
     def test_no_invented_update_details_for_unavailable_article(self):
         rows=[notice("1.2.422","2026-12-17T09:00:00+09:00",2,[])]
         e=render("update",rows,NOW,NOW)[0].to_dict()
@@ -77,6 +133,8 @@ class DesignTests(unittest.TestCase):
         self.assertEqual(e["color"],0xE8B66A)
         self.assertIn("진행 예정",e["description"])
         self.assertEqual(e["image"]["url"],url)
+        self.assertIn("12월 20일 일요일",e["description"])
+        self.assertIn("\n12:00 ~ 12월 21일 월요일 12:00",e["description"])
         self.assertIn("공식 이벤트 페이지",e["description"])
     def test_maintenance_expired_window_not_claimed_complete(self):
         row={"title":"12/18(금) 서버 점검(03:00~09:00)","date":"2026-12-17T00:00:00+09:00","url":"https://maplestory.nexon.com/News/Notice/123"}
@@ -85,6 +143,14 @@ class DesignTests(unittest.TestCase):
         self.assertNotIn("✅ 점검 완료",e["description"])
         self.assertEqual([f["value"] for f in e["fields"]][:2],["03:00","09:00"])
         self.assertEqual(e["color"],0xDF916B)
+    def test_maintenance_progress_separates_relative_time(self):
+        row={"title":"12/18(금) 서버 점검(07:00~17:00)","date":"2026-12-17T00:00:00+09:00","url":"https://maplestory.nexon.com/News/Notice/123"}
+        e=render("maintenance",[row],NOW,NOW)[0].to_dict()
+        self.assertIn("12월 18일 금요일",e["description"])
+        self.assertEqual([f["name"] for f in e["fields"]][:2],["시작 시간","예정 종료"])
+        progress=next(f["value"] for f in e["fields"] if "진행률" in f["name"])
+        self.assertIn("▰▰▰▰▰▱▱▱▱▱\n<t:",progress)
+        self.assertIn("예정 종료",progress)
     def test_patch_headings_only_extract_toc_not_nav_or_body(self):
         html='<a href="#toc_else">외부 메뉴</a><div class="new_board_con"><a href="#toc_1"><span>새 콘텐츠</span></a><a data-href="#toc_2">개선 &amp; 수정</a><a href="#toc_1">새 콘텐츠</a><p>개별 설명 내용</p></div>'
         self.assertEqual(patch_headings(html,article_only=True),["새 콘텐츠","개선 & 수정"])
