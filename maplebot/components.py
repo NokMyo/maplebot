@@ -76,7 +76,7 @@ def build_layout(kind,embeds):
     view=ui.LayoutView(timeout=None)
     for index,embed in enumerate(embeds):
         children=[]
-        title=text("## "+embed.title) if kind=="maintenance" and embed.title else heading(embed)
+        title=text("## "+embed.title) if kind in {"maintenance","sunday"} and embed.title else heading(embed)
         if title: children.append(title)
         if kind=="maintenance":
             children.extend(maintenance_body(embed))
@@ -91,8 +91,11 @@ def build_layout(kind,embeds):
             url=embed.image.url
             if children: children.append(separator())
             children.append(ui.MediaGallery(discord.MediaGalleryItem(url)))
-            if index==0 and len(url)<=512:
-                children.append(ui.ActionRow(ui.Button(style=discord.ButtonStyle.link,label="원본 이미지 보기",url=url)))
+        if kind=="sunday" and index==0 and embed.url:
+            buttons=[ui.Button(style=discord.ButtonStyle.link,label="공식 이벤트 페이지",url=embed.url)]
+            if embed.image.url and len(embed.image.url)<=512:
+                buttons.append(ui.Button(style=discord.ButtonStyle.link,label="원본 이미지 보기",url=embed.image.url))
+            children.extend([separator(),ui.ActionRow(*buttons)])
         stale=warning(embed)
         if stale: children.extend([separator(),stale])
         if children:
