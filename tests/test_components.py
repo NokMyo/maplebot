@@ -58,7 +58,73 @@ class ComponentTests(unittest.TestCase):
         self.assertIn("##",texts(p)); self.assertIn("곧 종료",texts(p)); self.assertIn("진행 예정",texts(p))
         self.assertGreaterEqual(sum(x["type"]==14 for x in p),2)
         _,p=parts("maintenance",[{"title":"12/18(금) 서버 점검(07:00~17:00)","date":"2026-12-17T00:00:00+09:00","url":"https://maplestory.nexon.com/News/Notice/123"}])
-        self.assertIn("07:00",texts(p)); self.assertIn("17:00",texts(p)); self.assertIn("공식 공지",texts(p))
+        self.assertIn("07:00",texts(p)); self.assertIn("17:00",texts(p)); self.assertIn("공식 점검 공지 보기",[item.get("label") for item in p if item["type"]==2])
+    def test_maintenance_three_states_use_native_link_button_and_twenty_segments(self):
+        url="https://maplestory.nexon.com/News/Notice/123"
+        for title,color,expected_bar,percent in [
+            ("12/24(목) 서버 점검(03:00~09:00)",0xEBC36E,None,None),
+            ("12/18(금) 서버 점검(03:00~18:00)",0xE5A568,"████████████░░░░░░░░","60%"),
+            ("[점검 완료] 12/17(목) 서버 점검(03:00~09:00)",0x64CA9A,"████████████████████","100%")]:
+            with self.subTest(title=title):
+                v,p=parts("maintenance",[{"title":title,"date":"2026-12-17T00:00:00+09:00","url":url}])
+                self.assertEqual(p[0]["accent_color"],color)
+                self.assertIn("## 03:00 — "+("18:00" if percent=="60%" else "09:00"),texts(p))
+                buttons=[x for x in p if x["type"]==2]
+                self.assertEqual(len(buttons),1)
+                self.assertEqual(buttons[0]["style"],5)
+                self.assertEqual(buttons[0]["url"],url)
+                self.assertEqual(buttons[0]["label"],"공식 점검 공지 보기")
+                self.assertNotIn("custom_id",buttons[0])
+                if expected_bar:
+                    self.assertIn(expected_bar,texts(p))
+                    self.assertIn(percent,texts(p))
+                    self.assertEqual(texts(p).count("█")+texts(p).count("░"),20)
+                else:
+                    self.assertNotIn("█",texts(p)); self.assertNotIn("░",texts(p))
+                self.assertLessEqual(v.total_children_count,40)
+    def test_maintenance_expired_cancelled_and_unknown_never_report_complete(self):
+        for title in ["12/18(금) 서버 점검(03:00~09:00)","12/18(금) 서버 점검(03:00~12:00)","[취소] 12/18(금) 서버 점검 종료 안내(03:00~09:00)","서버 점검 안내"]:
+            with self.subTest(title=title):
+                _,p=parts("maintenance",[{"title":title,"date":"2026-12-17T00:00:00+09:00","url":"https://example.invalid/notice"}],True)
+                t=texts(p)
+                self.assertNotIn("100%",t); self.assertNotIn("█",t)
+                self.assertIn("갱신 실패",t)
+                links=[x for x in p if x["type"]==2]
+                self.assertEqual(len(links),1)
+                self.assertEqual(links[0]["url"],"https://maplestory.nexon.com/News/Notice")
+                self.assertEqual(links[0]["label"],"공식 공지 목록 보기")
+    def test_confirmed_completion_with_unavailable_schedule_still_has_full_bar(self):
+        _,p=parts("maintenance",[{"title":"서버 점검 완료 안내","date":"2026-12-17T00:00:00+09:00","url":"https://maplestory.nexon.com/News/Notice/123"}])
+        self.assertIn("100%",texts(p))
+        self.assertIn("████████████████████",texts(p))
+        self.assertNotIn(" — ",texts(p))
+    def test_maintenance_overlong_article_url_falls_back_to_listing(self):
+        url="https://maplestory.nexon.com/News/Notice/123?x="+"a"*500
+        _,p=parts("maintenance",[{"title":"서버 점검 완료 안내","date":"2026-12-17T00:00:00+09:00","url":url}])
+        links=[x for x in p if x["type"]==2]
+        self.assertEqual(len(links),1)
+        self.assertEqual(links[0]["url"],"https://maplestory.nexon.com/News/Notice")
+        self.assertEqual(links[0]["label"],"공식 공지 목록 보기")
+    def test_malformed_or_non_notice_link_uses_official_listing(self):
+        for url in ("http://[broken","https://maplestory.nexon.com:invalid/News/Notice/123",
+                    "https://maplestory.nexon.com/News/Event/Ongoing/123"):
+            with self.subTest(url=url):
+                _,p=parts("maintenance",[{"title":"서버 점검 완료 안내","date":"2026-12-17T00:00:00+09:00","url":url}])
+                self.assertEqual([x["url"] for x in p if x["type"]==2],["https://maplestory.nexon.com/News/Notice"])
+    def test_newer_terminal_notice_supersedes_same_window_not_other_window(self):
+        old={"title":"12/18(금) 서버 점검(07:00~17:00)","date":"2026-12-17T00:00:00+09:00","url":"https://maplestory.nexon.com/News/Notice/123"}
+        for status in ("완료","취소"):
+            terminal={**old,"title":f"[점검 {status}] "+old["title"],"date":"2026-12-18T11:00:00+09:00","url":"https://maplestory.nexon.com/News/Notice/124"}
+            with self.subTest(status=status):
+                _,p=parts("maintenance",[old,terminal])
+                self.assertEqual([x["url"] for x in p if x["type"]==2],[terminal["url"]])
+                self.assertEqual("100%" in texts(p),status=="완료")
+        other={**old,"title":"12/18(금) 서버 점검(08:00~18:00)","date":"2026-12-17T02:00:00+09:00","url":"https://maplestory.nexon.com/News/Notice/125"}
+        _,p=parts("maintenance",[old,terminal,other])
+        self.assertEqual([x["url"] for x in p if x["type"]==2],[other["url"]])
+    def test_maintenance_overnight_time_keeps_end_date(self):
+        _,p=parts("maintenance",[{"title":"12/18(금) 서버 점검(23:00~02:00)","date":"2026-12-17T00:00:00+09:00","url":"https://maplestory.nexon.com/News/Notice/123"}])
+        self.assertIn("## 23:00 — 12.19 (토) 02:00",texts(p))
     def test_patch_order_and_limits_with_long_details(self):
         rows=[]
         for version in ["1.2.420","1.2.421","1.2.422"]:

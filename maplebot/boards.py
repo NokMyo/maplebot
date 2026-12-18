@@ -1,6 +1,7 @@
 """Discord embeds for the approved compact dashboard designs."""
 import re
 from datetime import timedelta
+from urllib.parse import urlsplit
 import discord
 from .core import (TITLES, summarize_worlds, active_events, event_status, parse_time,
                    official_page, maintenance_rows, patch_groups)
@@ -131,37 +132,70 @@ def render_events(e,payload,now):
     e.description="\n\n".join(sections) or "진행 중이거나 예정된 이벤트가 조회되지 않았습니다."
     return [e]
 
+def maintenance_notice_url(row):
+    """Accept only an official notice article URL suitable for a Discord link button."""
+    url=row.get("url")
+    if not isinstance(url,str) or len(url)>512 or any(c.isspace() or ord(c)<32 or c=="\\" for c in url):
+        return None
+    try:
+        p=urlsplit(url)
+        if (official_page(url) and p.port in (None,443) and
+            re.fullmatch(r"/News/Notice(?:/[A-Za-z]+)?/\d+/?",p.path,re.I)):
+            return url
+    except ValueError:
+        pass
+    return None
+
 def render_maintenance(e,payload,now):
     e.title="서버 점검"
     rows=maintenance_rows(payload,now)
     if not rows:
         e.description="최근 점검 공지가 조회되지 않았습니다.\n실제 서버 상태는 서버 상태판을 확인하세요."
         return [e]
-    # A scheduled or ongoing maintenance takes priority over a past completion.
+    # Prefer active/upcoming notices, except where a newer terminal notice
+    # explicitly matches the same schedule. Never match on an inferred date.
     rank={"공지 기준 점검 시간":0,"점검 예정":1}
+    terminal_dates={}
+    for row,status,start,end in rows:
+        posted=parse_time(row.get("date"))
+        if status in {"완료 공지","취소 공지"} and start and end and posted:
+            key=(start,end)
+            terminal_dates[key]=max(posted,terminal_dates.get(key,posted))
+    rows=[item for item in rows if not (
+        item[1] in rank and (item[2],item[3]) in terminal_dates and
+        (posted:=parse_time(item[0].get("date"))) and
+        posted<=terminal_dates[(item[2],item[3])])]
     rows.sort(key=lambda item:(rank.get(item[1],2),
                                 (item[2]-now).total_seconds() if item[1]=="점검 예정" and item[2] else
                                 -(parse_time(item[0].get("date")) or now).timestamp()))
     row,status,start,end=rows[0]
+    status_colors={"점검 예정":0xEBC36E,"공지 기준 점검 시간":0xE5A568,"완료 공지":0x64CA9A}
+    if status in status_colors: e.colour=status_colors[status]
+    e.url=maintenance_notice_url(row)
     icon="✅" if status=="완료 공지" else "🟠" if status=="공지 기준 점검 시간" else "🟡" if status=="점검 예정" else "⚪"
-    label="점검 완료 공지" if status=="완료 공지" else status
+    label={"완료 공지":"점검 완료","공지 기준 점검 시간":"점검 진행 중 (공지 기준)"}.get(status,status)
     e.description=f"**{icon} {label}**\n{safe_title(row)}"
     if start and end:
         e.description+="\n\n"+korean_date(start,True)
         e.add_field(name="시작 시간",value=f"{start:%H:%M}",inline=True)
         end_value=f"{end:%H:%M}" if start.date()==end.date() else f"{date_label(end)} {end:%H:%M}"
         e.add_field(name="예정 종료",value=end_value,inline=True)
-        if status=="완료 공지":
-            e.add_field(name="공지 상태",value="▰"*10+"  완료 공지",inline=False)
-        elif status=="공지 기준 점검 시간" and end>start:
-            filled=int(10*max(0,min(1,(now-start)/(end-start))))
-            e.add_field(name="예정 시간 기준 진행률",value="▰"*filled+"▱"*(10-filled)+f"\n{stamp(end,'R')} 예정 종료",inline=False)
+        if status=="공지 기준 점검 시간" and end>start:
+            percent=min(99,int(100*max(0,min(1,(now-start)/(end-start)))))
+            filled=percent//5
+            bar="█"*filled+"░"*(20-filled)
+            e.add_field(name="예정 시간 기준 진행률",value=f"{percent}%\n{bar}\n{stamp(end,'R')} 예정 종료",inline=False)
         elif status=="점검 예정":
             e.add_field(name="점검 시작",value=stamp(start,"R"),inline=False)
-    e.add_field(name="공식 공지",value=notice_link(row,"점검 공지 확인","Notice"),inline=False)
+    if status=="완료 공지":
+        e.add_field(name="점검 완료",value="100%\n"+"█"*20+"\n공식 점검 완료 공지 확인됨",inline=False)
+    if e.url:
+        e.add_field(name="공식 공지",value=linked(row,"점검 공지 확인"),inline=False)
+    else:
+        e.add_field(name="공식 공지",value="[공식 공지 목록 보기](https://maplestory.nexon.com/News/Notice)",inline=False)
     relevant=[x for x in rows[1:] if x[1] in rank]
     if relevant:
-        other=[f"{linked(x[0])} · {x[1]}" for x in relevant[:4]]
+        other=[f"{linked(x[0]) if maintenance_notice_url(x[0]) else safe_title(x[0])} · {x[1]}" for x in relevant[:4]]
         e.add_field(name="추가 점검 공지",value=bounded(other,"",950),inline=False)
     return [e]
 

@@ -183,11 +183,11 @@ def maintenance_rows(rows,now):
         title=str(row.get("title",""))
         if not ("점검" in title or "클라이언트 패치" in title): continue
         start,end=maintenance_window(row,now)
-        if re.search(r"완료|종료",title) and not re.search(r"완료 예정|완료 시간|종료 예정",title): status="완료 공지"
-        elif "취소" in title: status="취소 공지"
+        if "취소" in title: status="취소 공지"
+        elif re.search(r"완료|종료",title) and not re.search(r"(?:완료|종료)\s*(?:예정|시간)",title): status="완료 공지"
         elif start is None: status="시간 미확인 · 원문 확인"
         elif now<start: status="점검 예정"
-        elif now<=end: status="공지 기준 점검 시간"
+        elif now<end: status="공지 기준 점검 시간"
         else: status="예정 시간 경과 · 완료 미확인"
         result.append((row,status,start,end))
     return result

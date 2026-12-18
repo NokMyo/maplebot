@@ -47,14 +47,28 @@ def event_body(description):
     return result
 
 def maintenance_body(embed):
-    if not embed.fields: return []
-    timing=[]; rest=[]
+    timing=[f.value for f in embed.fields if f.inline]
+    description=embed.description or ""
+    if timing and "\n\n" in description:
+        status,date=description.rsplit("\n\n",1)
+        children=[text(status),separator(),text(f"**{date}**\n## "+" — ".join(timing))]
+    else:
+        children=[text(description)] if description else []
+        if timing: children.extend([separator(),text("## "+" — ".join(timing))])
+    details=[]
     for f in embed.fields:
-        if f.inline: timing.append(f"**{f.name}**  {f.value}")
-        else: rest.append(f"**{f.name}**\n{f.value}")
-    children=[]
-    if timing: children.extend([separator(),text("\n".join(timing))])
-    if rest: children.extend([separator(),text("\n\n".join(rest))])
+        if f.inline or f.name=="공식 공지": continue
+        if f.name in {"예정 시간 기준 진행률","점검 완료"}:
+            percent,bar,relative=f.value.split("\n",2)
+            details.append(f"**{f.name} · {percent}**\n{bar}\n-# {relative}")
+        elif f.name=="점검 시작":
+            details.append("-# "+f.value+" 점검 시작")
+        else:
+            details.append(f"**{f.name}**\n{f.value}")
+    if details: children.extend([separator(),text("\n\n".join(details))])
+    url=embed.url or "https://maplestory.nexon.com/News/Notice"
+    label="공식 점검 공지 보기" if embed.url else "공식 공지 목록 보기"
+    children.extend([separator(),ui.ActionRow(ui.Button(style=discord.ButtonStyle.link,label=label,url=url))])
     return children
 
 def build_layout(kind,embeds):
@@ -62,17 +76,17 @@ def build_layout(kind,embeds):
     view=ui.LayoutView(timeout=None)
     for index,embed in enumerate(embeds):
         children=[]
-        title=heading(embed)
+        title=text("## "+embed.title) if kind=="maintenance" and embed.title else heading(embed)
         if title: children.append(title)
-        if kind=="event" and embed.description:
+        if kind=="maintenance":
+            children.extend(maintenance_body(embed))
+        elif kind=="event" and embed.description:
             children.append(separator())
             children.extend(event_body(embed.description))
         elif embed.description:
             children.append(text(embed.description))
         if kind=="server":
             children.extend(server_body(embed))
-        elif kind=="maintenance":
-            children.extend(maintenance_body(embed))
         if kind=="sunday" and embed.image.url:
             url=embed.image.url
             if index==0 and len(url)<=600:

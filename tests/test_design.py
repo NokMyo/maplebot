@@ -149,7 +149,9 @@ class DesignTests(unittest.TestCase):
         self.assertIn("12월 18일 금요일",e["description"])
         self.assertEqual([f["name"] for f in e["fields"]][:2],["시작 시간","예정 종료"])
         progress=next(f["value"] for f in e["fields"] if "진행률" in f["name"])
-        self.assertIn("▰▰▰▰▰▱▱▱▱▱\n<t:",progress)
+        self.assertIn("██████████░░░░░░░░░░",progress)
+        self.assertIn("50%",progress)
+        self.assertIn("<t:",progress)
         self.assertIn("예정 종료",progress)
     def test_patch_headings_only_extract_toc_not_nav_or_body(self):
         html='<a href="#toc_else">외부 메뉴</a><div class="new_board_con"><a href="#toc_1"><span>새 콘텐츠</span></a><a data-href="#toc_2">개선 &amp; 수정</a><a href="#toc_1">새 콘텐츠</a><p>개별 설명 내용</p></div>'
