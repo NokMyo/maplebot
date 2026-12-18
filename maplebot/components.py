@@ -89,10 +89,10 @@ def build_layout(kind,embeds):
             children.extend(server_body(embed))
         if kind=="sunday" and embed.image.url:
             url=embed.image.url
-            if index==0 and len(url)<=600:
-                children.append(text(f"[원본 이미지 보기]({url})"))
             if children: children.append(separator())
             children.append(ui.MediaGallery(discord.MediaGalleryItem(url)))
+            if index==0 and len(url)<=512:
+                children.append(ui.ActionRow(ui.Button(style=discord.ButtonStyle.link,label="원본 이미지 보기",url=url)))
         stale=warning(embed)
         if stale: children.extend([separator(),stale])
         if children:
