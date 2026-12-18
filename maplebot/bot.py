@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.ext import tasks
 from .core import TITLES, INTERVALS, KST, Store
 from .boards import render
+from .components import build_layout, retired_layout
 from .sources import Sources
 from .update_control import (Control, GitRelease, UpdateError, is_owner, rollback_target,
                              read_json, write_json)
@@ -19,20 +20,64 @@ log=logging.getLogger("maplebot")
 KINDS=[app_commands.Choice(name=v,value=k) for k,v in TITLES.items()]
 MENTIONS=discord.AllowedMentions.none()
 
-async def publish_board(store,guild,kind,channel,embeds):
-    """Edit the saved message; recreate only if it no longer exists."""
+async def retire_message(message,delete=False):
+    """Retire a superseded board without trying to remove the V2 flag."""
+    if message.pinned:
+        await message.unpin(reason="도빵선생 디스코드 앱 상황판 설치 해제")
+    if delete:
+        try:
+            await message.delete()
+            return
+        except discord.NotFound:
+            return
+        except discord.HTTPException:
+            log.warning("Could not delete superseded board %s",message.id)
+    if message.flags.components_v2:
+        await message.edit(view=retired_layout(),allowed_mentions=MENTIONS)
+    else:
+        await message.edit(content="자동 갱신이 중지된 상황판입니다.",embeds=[],allowed_mentions=MENTIONS)
+
+async def publish_board(store,guild,kind,channel,embeds,*,components=True):
+    """Edit in place unless the current message has the wrong irreversible format."""
     old=next((r for r in store.boards() if r[:2]==(guild,kind)),None)
     message=None
     if old and old[2]==channel.id:
         try: message=await channel.fetch_message(old[3])
         except discord.NotFound: pass
+    payload={"view":build_layout(kind,embeds)} if components else {"embeds":embeds}
+    replacing=message is not None and message.flags.components_v2!=components
+    if replacing:
+        previous=message
+        message=await channel.send(**payload,allowed_mentions=MENTIONS)
+        # Keep the previous board authoritative until replacement is pinned and committed.
+        was_pinned=previous.pinned
+        try:
+            try:
+                await message.pin(reason="도빵선생 디스코드 앱 고정 상황판")
+            except discord.Forbidden:
+                if was_pinned: raise
+                log.warning("Cannot pin board %s",message.id)
+            if was_pinned:
+                await previous.unpin(reason="도빵선생 디스코드 앱 메시지 형식 전환")
+            store.put_board(guild,kind,channel.id,message.id)
+        except (Exception, asyncio.CancelledError):
+            try:
+                await message.delete()
+            except discord.HTTPException:
+                log.warning("Could not clean up failed replacement %s",message.id)
+            if was_pinned and not previous.pinned:
+                try: await previous.pin(reason="상황판 형식 전환 취소")
+                except discord.HTTPException: log.warning("Could not restore previous pin")
+            raise
+        try: await retire_message(previous,delete=True)
+        except discord.HTTPException: log.warning("Could not retire superseded board %s",previous.id)
+        return message
     if message is None:
-        message=await channel.send(embeds=embeds,allowed_mentions=MENTIONS)
+        message=await channel.send(**payload,allowed_mentions=MENTIONS)
         store.put_board(guild,kind,channel.id,message.id)
     else:
-        await message.edit(embeds=embeds,allowed_mentions=MENTIONS)
+        await message.edit(**payload,allowed_mentions=MENTIONS)
     if not message.pinned:
-        # Pin permission can be removed later; retain the same message either way.
         try: await message.pin(reason="도빵선생 디스코드 앱 고정 상황판")
         except discord.Forbidden: log.warning("Cannot pin board %s",message.id)
     return message
@@ -80,7 +125,8 @@ class MapleBot(discord.Client):
             try:
                 payload=await self.sources.fetch(kind,force=force)
                 # Validate and render before persisting: malformed responses cannot poison the cache.
-                render(kind,payload,now,now)
+                # Validate the largest (failure-warning) V2 payload too.
+                build_layout(kind,render(kind,payload,now,now,failed=True))
                 self.store.put_snapshot(kind,payload,now)
                 self.failed[kind]=False
             except Exception as exc:
@@ -98,7 +144,7 @@ class MapleBot(discord.Client):
                 try:
                     channel=await self.channel_for(channel_id)
                     if channel.guild.id!=guild: raise ValueError("길드 불일치")
-                    await publish_board(self.store,guild,k,channel,embeds)
+                    await publish_board(self.store,guild,k,channel,embeds,components=not self.rollback_pending())
                 except Exception as exc:
                     log.warning("Board %s/%s: %s",guild,k,type(exc).__name__)
                     problems.append(TITLES[k])
@@ -146,6 +192,26 @@ class MapleBot(discord.Client):
             log.warning("Application owner lookup failed; update authorization denied.")
         return self.owner_id
 
+    def rollback_pending(self):
+        if not self.update_control: return False
+        with self.update_control.locked():
+            state=self.update_control.load()
+            request=read_json(self.update_control.request) or {}
+            return any(r.get("kind")=="rollback" for r in (state.get("pending") or {},request))
+
+    async def prepare_legacy_boards(self):
+        """Convert all installed V2 messages before handing control to old code."""
+        for guild,kind,channel_id,message_id in self.store.boards():
+            channel=await self.channel_for(channel_id)
+            if channel.guild.id!=guild: raise ValueError("길드 불일치")
+            try: message=await channel.fetch_message(message_id)
+            except discord.NotFound: continue
+            if not message.flags.components_v2: continue
+            saved=self.store.get_snapshot(kind)
+            embeds=render(kind,saved[0] if saved else None,saved[1] if saved else None,
+                          datetime.now(KST),self.failed.get(kind,not saved))
+            await publish_board(self.store,guild,kind,channel,embeds,components=False)
+
     async def request_update(self,interaction,kind):
         if not self.update_control:
             await interaction.response.send_message("자체 업데이트를 사용하려면 운영 서버에서 launcher.py로 시작해야 합니다.",ephemeral=True)
@@ -156,7 +222,19 @@ class MapleBot(discord.Client):
             message="봇 소유자만 실행할 수 있습니다. 소유자 조회 실패 시에도 실행하지 않습니다."
         else:
             try:
-                self.update_control.queue(kind,interaction.user.id,owner)
+                async with self.lock:
+                    if kind=="rollback":
+                        with self.update_control.locked():
+                            state=self.update_control.load()
+                            if state.get("pending") or self.update_control.request.exists():
+                                raise UpdateError("이미 업데이트 또는 복구가 진행 중입니다.")
+                            rollback_target(state,time.time())
+                        try:
+                            await self.prepare_legacy_boards()
+                        except Exception as exc:
+                            log.warning("Rollback dashboard migration failed: %s",type(exc).__name__)
+                            raise UpdateError("상황판 복원 실패 · 채널 및 메시지 고정 권한 확인 후 다시 시도하세요.") from None
+                    self.update_control.queue(kind,interaction.user.id,owner)
                 action="업데이트" if kind=="update" else "롤백"
                 message=f"{action} 요청 접수 · 정상 검증 후 재시작합니다. 결과는 DM 또는 /버전에서 확인하세요."
             except UpdateError as exc:
@@ -253,7 +331,7 @@ class MapleBot(discord.Client):
             async with self.lock:
                 old=next((r for r in self.store.boards() if r[:2]==(guild.id,종류.value)),None)
                 embeds=await self.snapshot(종류.value,force=True)
-                message=await publish_board(self.store,guild.id,종류.value,채널,embeds)
+                message=await publish_board(self.store,guild.id,종류.value,채널,embeds,components=not self.rollback_pending())
                 if old and old[2]!=채널.id:
                     await self.retire(old)
                 note=" (메시지 고정 권한 확인 필요)" if not message.pinned else ""
@@ -300,8 +378,7 @@ class MapleBot(discord.Client):
         try:
             channel=await self.channel_for(row[2])
             message=await channel.fetch_message(row[3])
-            if message.pinned: await message.unpin(reason="도빵선생 디스코드 앱 상황판 설치 해제")
-            await message.edit(content="자동 갱신이 중지된 상황판입니다.",embeds=[])
+            await retire_message(message)
         except (discord.HTTPException,ValueError): log.warning("Could not retire previous dashboard")
 
 def main():

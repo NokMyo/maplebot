@@ -1,4 +1,5 @@
 import tempfile
+import json
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -9,17 +10,29 @@ from types import SimpleNamespace
 import discord
 NOW=datetime(2026,12,18,12,tzinfo=KST)
 class Message:
-    def __init__(self,i): self.id=i; self.pinned=False; self.edits=0
-    async def edit(self,**kw): self.edits+=1; self.embeds=kw.get("embeds",[])
-    async def pin(self,**kw): self.pinned=True
+    def __init__(self,i,channel,**kw):
+        self.id=i; self.channel=channel; self.pinned=False; self.edits=0
+        self.flags=SimpleNamespace(components_v2="view" in kw)
+        self.embeds=kw.get("embeds",[]); self.view=kw.get("view")
+        self.jump_url=f"https://discord.com/channels/1/2/{i}"
+    async def edit(self,**kw):
+        if self.flags.components_v2 and ("embeds" in kw or "content" in kw):
+            raise AssertionError("V2 message cannot become legacy")
+        self.edits+=1; self.embeds=kw.get("embeds",[]); self.view=kw.get("view")
+    async def pin(self,**kw):
+        if self.channel.fail_pin: raise discord.Forbidden(SimpleNamespace(status=403,reason="Forbidden"),"pin")
+        self.pinned=True
     async def unpin(self,**kw): self.pinned=False
+    async def delete(self): self.channel.messages.pop(self.id)
 class Channel:
     id=2
-    def __init__(self): self.messages={}; self.sends=0
+    guild=SimpleNamespace(id=1)
+    def __init__(self): self.messages={}; self.sends=0; self.fail_pin=False
     async def send(self,**kw):
         self.sends+=1
-        m=Message(self.sends); m.embeds=kw.get("embeds",[]); m.jump_url="https://discord.com/channels/1/2/3"; self.messages[m.id]=m; return m
+        m=Message(self.sends,self,**kw); self.messages[m.id]=m; return m
     async def fetch_message(self,i): return self.messages[i]
+def layout_text(message): return json.dumps(message.view.to_components(),ensure_ascii=False)
 class BoardTests(unittest.IsolatedAsyncioTestCase):
     async def test_repeat_publishing_edits_same_pinned_message(self):
         with tempfile.TemporaryDirectory() as d, Store(Path(d)/"test.db") as db:
@@ -31,7 +44,58 @@ class BoardTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(channel.sends,1)
             self.assertEqual(original.edits,1)
             self.assertTrue(original.pinned)
+            self.assertTrue(original.flags.components_v2)
+            self.assertIsNotNone(original.view)
             self.assertEqual(db.boards(),[(1,"event",2,original.id)])
+    async def test_migration_replaces_only_once_and_preserves_pin_and_config(self):
+        with tempfile.TemporaryDirectory() as d, Store(Path(d)/"db") as db:
+            ch=Channel(); embeds=render("event",[],NOW,NOW)
+            legacy=await publish_board(db,1,"event",ch,embeds,components=False)
+            v2=await publish_board(db,1,"event",ch,embeds)
+            self.assertNotEqual(legacy.id,v2.id)
+            self.assertTrue(v2.flags.components_v2 and v2.pinned)
+            self.assertNotIn(legacy.id,ch.messages)
+            self.assertEqual(db.boards(),[(1,"event",2,v2.id)])
+            restored=await publish_board(db,1,"event",ch,embeds,components=False)
+            self.assertFalse(restored.flags.components_v2)
+            self.assertTrue(restored.pinned)
+            self.assertEqual(list(ch.messages),[restored.id])
+            self.assertEqual(db.boards(),[(1,"event",2,restored.id)])
+    async def test_failed_pin_keeps_original_board(self):
+        with tempfile.TemporaryDirectory() as d, Store(Path(d)/"db") as db:
+            ch=Channel(); embeds=render("event",[],NOW,NOW)
+            old=await publish_board(db,1,"event",ch,embeds,components=False)
+            ch.fail_pin=True
+            with self.assertRaises(discord.Forbidden):
+                await publish_board(db,1,"event",ch,embeds)
+            self.assertEqual(db.boards(),[(1,"event",2,old.id)])
+            self.assertTrue(old.pinned)
+            self.assertEqual(list(ch.messages),[old.id])
+    async def test_replacement_cancellation_cleans_up_and_preserves_authoritative_pin(self):
+        import asyncio
+        with tempfile.TemporaryDirectory() as d, Store(Path(d)/"db") as db:
+            ch=Channel(); embeds=render("event",[],NOW,NOW)
+            old=await publish_board(db,1,"event",ch,embeds,components=False)
+            async def interrupted(**kw):
+                old.pinned=False
+                raise asyncio.CancelledError()
+            old.unpin=interrupted
+            with self.assertRaises(asyncio.CancelledError):
+                await publish_board(db,1,"event",ch,embeds)
+            self.assertTrue(old.pinned)
+            self.assertEqual(list(ch.messages),[old.id])
+            self.assertEqual(db.boards(),[(1,"event",2,old.id)])
+    async def test_failed_database_commit_restores_old_pin(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d, Store(Path(d)/"db") as db:
+            ch=Channel(); embeds=render("event",[],NOW,NOW)
+            old=await publish_board(db,1,"event",ch,embeds,components=False)
+            with patch.object(db,"put_board",side_effect=OSError("DB failure")):
+                with self.assertRaises(OSError):
+                    await publish_board(db,1,"event",ch,embeds)
+            self.assertTrue(old.pinned)
+            self.assertEqual(list(ch.messages),[old.id])
+            self.assertEqual(db.boards(),[(1,"event",2,old.id)])
     async def test_successful_nexon_boards_have_no_routine_footer(self):
         for kind,payload in (("event",[]),("update",[]),("maintenance",[]),("sunday",{"event":None,"images":[]})):
             with self.subTest(kind=kind):
@@ -49,6 +113,22 @@ class BoardTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("진행 예정",e["description"])
 
 class InstallTests(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_v2_payload_does_not_replace_cached_snapshot(self):
+        from unittest.mock import patch
+        now=datetime.now(KST)
+        old=[{"title":"저장된 이벤트","date_event_start":(now-timedelta(days=1)).isoformat(),"date_event_end":(now+timedelta(days=1)).isoformat()}]
+        class Source:
+            async def fetch(self,*args,**kwargs): return []
+        with tempfile.TemporaryDirectory() as d:
+            bot=MapleBot("key",Path(d)/"db")
+            try:
+                bot.sources=Source(); bot.store.put_snapshot("event",old,now)
+                with patch("maplebot.bot.build_layout",side_effect=ValueError("invalid V2")):
+                    result=await bot.snapshot("event",force=True)
+                self.assertEqual(bot.store.get_snapshot("event")[0],old)
+                self.assertIn("저장된 이벤트",result[0].description)
+                self.assertIn("갱신 실패",result[0].footer.text)
+            finally: await bot.close()
     async def test_install_refreshes_even_when_recent_snapshot_exists(self):
         now=datetime.now(KST)
         old={"title":"이전 이벤트","date_event_start":(now-timedelta(days=1)).isoformat(),"date_event_end":(now+timedelta(days=1)).isoformat()}
@@ -72,8 +152,8 @@ class InstallTests(unittest.IsolatedAsyncioTestCase):
                 interaction=SimpleNamespace(guild=guild,response=Response(),followup=Followup())
                 await bot.tree.get_command("설치").callback(interaction,discord.app_commands.Choice(name="이벤트",value="event"),channel)
                 message=channel.messages[1]
-                self.assertIn("최신 이벤트",message.embeds[0].description)
-                self.assertNotIn("이전 이벤트",message.embeds[0].description)
+                self.assertIn("최신 이벤트",layout_text(message))
+                self.assertNotIn("이전 이벤트",layout_text(message))
                 self.assertTrue(message.pinned)
                 self.assertIn("설치 완료",interaction.followup.content)
             finally:
@@ -174,4 +254,53 @@ class UpdateCommandTests(unittest.IsolatedAsyncioTestCase):
                 await bot.tree.get_command("업데이트").callback(new)
                 self.assertTrue(c.request.exists())
                 self.assertIn("접수",new.followup.content)
+            finally: await bot.close()
+
+
+class RollbackBoardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rollback_converts_saved_boards_before_queue_and_keeps_legacy_until_claim(self):
+        import time
+        from maplebot.update_control import Control, initial_state, read_json
+        class Response:
+            async def defer(self,**kwargs): pass
+        class Followup:
+            async def send(self,content,**kwargs): self.content=content
+        with tempfile.TemporaryDirectory() as d:
+            bot=MapleBot("key",Path(d)/"db")
+            try:
+                ch=Channel()
+                async def channel_for(channel_id): return ch
+                bot.channel_for=channel_for
+                async def info(): return SimpleNamespace(team=None,owner=SimpleNamespace(id=42))
+                bot.application_info=info
+                c=bot.update_control=Control(Path(d)/".updates")
+                state=initial_state("b"*40); state.update(previous="a"*40,rollback_until=time.time()+3600); c.save(state)
+                now=datetime.now(KST)
+                row={"title":"저장된 이벤트","date_event_start":(now-timedelta(days=1)).isoformat(),"date_event_end":(now+timedelta(days=1)).isoformat()}
+                bot.store.put_snapshot("event",[row],now)
+                bot.last_attempt["event"]=now
+                old=await publish_board(bot.store,1,"event",ch,render("event",[row],now,now))
+                interaction=SimpleNamespace(user=SimpleNamespace(id=42),response=Response(),followup=Followup())
+                ch.fail_pin=True
+                await bot.request_update(interaction,"rollback")
+                self.assertFalse(c.request.exists())
+                self.assertEqual(list(ch.messages),[old.id])
+                ch.fail_pin=False
+                await bot.request_update(interaction,"rollback")
+                self.assertEqual(read_json(c.request)["kind"],"rollback")
+                msg=ch.messages[bot.store.boards()[0][3]]
+                self.assertFalse(msg.flags.components_v2)
+                self.assertIn("저장된 이벤트",msg.embeds[0].description)
+                await bot.refresh_boards(bot.store.boards())
+                self.assertEqual(list(ch.messages),[msg.id])
+                req=c.claim()
+                await bot.refresh_boards(bot.store.boards())
+                self.assertEqual(list(ch.messages),[msg.id])
+                c.finish(c.load(),req,False,"실패")
+                await bot.refresh_boards(bot.store.boards())
+                new=ch.messages[bot.store.boards()[0][3]]
+                self.assertTrue(new.flags.components_v2)
+                await bot.retire(bot.store.boards()[0])
+                self.assertFalse(new.pinned)
+                self.assertIn("자동 갱신이 중지",layout_text(new))
             finally: await bot.close()

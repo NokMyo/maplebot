@@ -31,6 +31,11 @@ def linked(row,label=None):
     url=row.get("url")
     return f"[{title}]({url})" if official_page(url) else title
 
+def notice_link(row,label,section):
+    result=linked(row,label)
+    if len(result)<=800: return result
+    return f"[{label}](https://maplestory.nexon.com/News/{section}) · 공지 목록"
+
 def bounded(lines,empty,limit=3600,separator="\n",overflow="건 (공식 홈페이지 참조)"):
     if not lines: return empty
     result=[]
@@ -93,7 +98,7 @@ def render_sunday(e,payload,now):
     if start and end:
         end_time=f"{end:%H:%M}" if start.date()==end.date() else f"{korean_date(end,True)} {end:%H:%M}"
         schedule+=f"\n{start:%H:%M} ~ {end_time}"
-    e.description=f"**{status}**\n\n{schedule}\n\n{linked(row,'공식 이벤트 페이지')}"
+    e.description=f"**{status}**\n\n{schedule}\n\n{notice_link(row,'공식 이벤트 페이지','Event/Ongoing')}"
     if status=="종료": e.description+="\n다음 공지 공개 대기 중"
     images=payload.get("images",[])
     if not images:
@@ -153,7 +158,7 @@ def render_maintenance(e,payload,now):
             e.add_field(name="예정 시간 기준 진행률",value="▰"*filled+"▱"*(10-filled)+f"\n{stamp(end,'R')} 예정 종료",inline=False)
         elif status=="점검 예정":
             e.add_field(name="점검 시작",value=stamp(start,"R"),inline=False)
-    e.add_field(name="공식 공지",value=linked(row,"점검 공지 확인"),inline=False)
+    e.add_field(name="공식 공지",value=notice_link(row,"점검 공지 확인","Notice"),inline=False)
     relevant=[x for x in rows[1:] if x[1] in rank]
     if relevant:
         other=[f"{linked(x[0])} · {x[1]}" for x in relevant[:4]]
@@ -203,7 +208,7 @@ def render_updates(e,payload):
                     all_headings.append(headings[depth])
         count=12 if i==0 else 6
         bullets=["• "+safe_text(x,100) for x in all_headings[:count]]
-        summary=bounded(bullets,"수정 내역 미확인 · 공식 원문 참고",950)
+        summary=bounded(bullets,"수정 내역 미확인 · 공식 원문 참고",680 if i==0 else 470)
         if len(all_headings)>count:
             summary+=f"\n… 외 {len(all_headings)-count}개 항목은 원문 참고"
         if any(not row.get("headings") for row in rows) and all_headings:
@@ -214,7 +219,7 @@ def render_updates(e,payload):
         if len(rows)>1:
             prefix+="**전체 패치노트 보기**\n"
         # Limit each of the three cards while retaining detail/refresh warnings.
-        card.description=prefix+patch_links(rows,1800-len(prefix))
+        card.description=prefix+patch_links(rows,1220-len(prefix))
         result.append(card)
     return list(reversed(result))
 
