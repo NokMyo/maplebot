@@ -34,15 +34,15 @@ class ComponentTests(unittest.TestCase):
                 self.assertLessEqual(v.content_length(),4000)
                 self.assertNotIn("갱신 실패",texts(p))
                 self.assertIn("갱신 실패",texts(parts(kind,payload,True)[1]))
-    def test_sunday_galleries_keep_each_original_url_and_links(self):
+    def test_sunday_single_gallery_and_native_links(self):
         urls=[f"https://lwi.nexon.com/maplestory/original{i}.png" for i in range(12)]
         v,p=parts("sunday",{"event":event("썬데이 메이플",2,3,7),"images":urls})
         galleries=[x for x in p if x["type"]==12]
-        self.assertEqual([x["items"][0]["media"]["url"] for x in galleries],urls[:10])
+        self.assertEqual([x["items"][0]["media"]["url"] for x in galleries],urls[:1])
         self.assertTrue(all(len(x["items"])==1 for x in galleries))
-        self.assertIn("공식 이벤트 페이지",texts(p))
-        self.assertIn("원본 이미지",texts(p))
-        self.assertIn("외 2장",texts(p))
+        buttons={x["label"]:x["url"] for x in p if x["type"]==2}
+        self.assertEqual(buttons,{"공식 이벤트 페이지":"https://maplestory.nexon.com/News/Event/Ongoing/7","원본 이미지 보기":urls[0]})
+        self.assertIn("최신",texts(p))
         self.assertLessEqual(v.total_children_count,40)
         self.assertLessEqual(v.content_length(),4000)
     def test_server_order_and_legend(self):
