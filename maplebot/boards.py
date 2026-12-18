@@ -100,7 +100,8 @@ def render_sunday(e,payload,now):
     label="최신" if not weeks else f"{weeks}주 전" if weeks<=4 else "1달 전" if weeks<13 else "3달 전"
     schedule=f"**{korean_date(start,True)}**"
     if start and end:
-        schedule+=f"\n{start:%H:%M} ~ {end:%H:%M}"
+        end_time=f"{end:%H:%M}" if start.date()==end.date() else f"{korean_date(end,True)} {end:%H:%M}"
+        schedule+=f"\n{start:%H:%M} ~ {end_time}"
     e.description=f"**{label}**\n\n{schedule}"
     url=row.get("url")
     e.url=url if official_page(url) and len(url)<=512 else "https://maplestory.nexon.com/News/Event/Ongoing"
