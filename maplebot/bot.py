@@ -12,12 +12,14 @@ from .core import TITLES, INTERVALS, KST, Store
 from .boards import render
 from .components import build_layout, retired_layout
 from .sources import Sources
+from .now_board import publish_now, now_configs, now_config, remove_now, pause_now, now_layout
 from .update_control import (Control, GitRelease, UpdateError, is_owner, rollback_target,
                              read_json, write_json)
 import time
 
 log=logging.getLogger("maplebot")
-KINDS=[app_commands.Choice(name=v,value=k) for k,v in TITLES.items()]
+NOW_TITLE="메이플 NOW"
+KINDS=[app_commands.Choice(name=v,value=k) for k,v in TITLES.items()]+[app_commands.Choice(name=NOW_TITLE,value="now")]
 MENTIONS=discord.AllowedMentions.none()
 
 async def retire_message(message,delete=False):
@@ -135,6 +137,43 @@ class MapleBot(discord.Client):
         saved=self.store.get_snapshot(kind)
         return render(kind,saved[0] if saved else None,saved[1] if saved else None,
                       datetime.now(KST),self.failed.get(kind,False))
+    async def snapshot_now(self,force=False):
+        now=datetime.now(KST)
+        last=self.last_attempt.get("now")
+        if force or last is None or (now-last).total_seconds()>=60:
+            self.last_attempt["now"]=now
+            try:
+                payload=await self.sources.fetch("now",force=force)
+                if not isinstance(payload,dict) or not isinstance(payload.get("history"),list) or "current" not in payload:
+                    raise ValueError("Maple NOW response")
+                current=payload["current"]
+                for row in payload["history"]+([current] if current is not None else []):
+                    if not isinstance(row,dict) or not isinstance(row.get("id"),str) or not row["id"] or row.get("status") not in {"scheduled","live","ended"}:
+                        raise ValueError("Invalid Maple NOW row")
+                    now_layout(row,now,latest=row is current).to_components()
+                self.store.put_snapshot("now",payload,now)
+                self.failed["now"]=False
+            except Exception as exc:
+                self.failed["now"]=True
+                log.warning("Maple NOW refresh failed: %s",type(exc).__name__)
+        saved=self.store.get_snapshot("now")
+        return (saved[0] if saved else None,self.failed.get("now",not saved))
+
+    async def refresh_now(self,guild_id=None,force=False):
+        rows=[r for r in now_configs(self.store) if guild_id is None or r[0]==guild_id]
+        if not rows or self.rollback_pending(): return []
+        payload,failed=await self.snapshot_now(force)
+        problems=failed
+        for guild,channel_id,_ in rows:
+            try:
+                channel=await self.channel_for(channel_id)
+                if channel.guild.id!=guild: raise ValueError("길드 불일치")
+                await publish_now(self.store,guild,channel,payload,datetime.now(KST),failed=failed)
+            except Exception as exc:
+                log.warning("Maple NOW board %s: %s",guild,type(exc).__name__)
+                problems=True
+        return [NOW_TITLE] if problems else []
+
     async def refresh_boards(self,rows,force=False):
         problems=[]
         for kind in dict.fromkeys(r[1] for r in rows):
@@ -153,7 +192,9 @@ class MapleBot(discord.Client):
     @tasks.loop(seconds=60)
     async def refresh_loop(self):
         async with self.lock:
-            try: await self.refresh_boards(self.store.boards())
+            try:
+                await self.refresh_boards(self.store.boards())
+                await self.refresh_now()
             except Exception: log.exception("Dashboard refresh loop")
     @refresh_loop.before_loop
     async def before_refresh(self): await self.wait_active()
@@ -211,6 +252,15 @@ class MapleBot(discord.Client):
             embeds=render(kind,saved[0] if saved else None,saved[1] if saved else None,
                           datetime.now(KST),self.failed.get(kind,not saved))
             await publish_board(self.store,guild,kind,channel,embeds,components=False)
+
+        for guild,channel_id,_ in now_configs(self.store):
+            # Older releases never read this independent configuration. A
+            # removed/inaccessible channel must not block their restoration.
+            try:
+                channel=await self.channel_for(channel_id)
+                if channel.guild.id==guild: await pause_now(self.store,guild,channel)
+            except (discord.HTTPException,ValueError):
+                log.warning("Could not pause Maple NOW board %s before rollback",guild)
 
     async def request_update(self,interaction,kind):
         if not self.update_control:
@@ -323,12 +373,35 @@ class MapleBot(discord.Client):
             guild=interaction.guild
             if guild is None or 채널.guild.id!=guild.id:
                 await interaction.followup.send("같은 서버의 채널을 선택해 주세요.",ephemeral=True); return
-            if 종류.value!="server" and not self.key:
+            if 종류.value not in {"server","now"} and not self.key:
                 await interaction.followup.send("운영자가 NEXON_API_KEY를 설정해야 사용할 수 있습니다.",ephemeral=True); return
             perms=채널.permissions_for(guild.me)
             if not all((perms.view_channel,perms.send_messages,perms.embed_links,perms.read_message_history)):
                 await interaction.followup.send("봇에 채널 보기, 메시지 보내기, 링크 첨부, 메시지 기록 읽기 권한이 필요합니다.",ephemeral=True); return
+            if 종류.value=="now":
+                if not perms.mention_everyone:
+                    await interaction.followup.send("메이플 NOW 알림을 위해 @everyone 멘션 권한이 필요합니다.",ephemeral=True); return
+                async with self.lock:
+                    if any(r[0]==guild.id and r[2]==채널.id for r in self.store.boards()):
+                        await interaction.followup.send("메이플 NOW 전용 채널을 선택해 주세요. 다른 상황판이 이미 설치되어 있습니다.",ephemeral=True); return
+                    if self.rollback_pending():
+                        await interaction.followup.send("롤백 진행 중입니다.",ephemeral=True); return
+                    old=now_config(self.store,guild.id)
+                    payload,failed=await self.snapshot_now(force=True)
+                    message=await publish_now(self.store,guild.id,채널,payload,datetime.now(KST),failed=failed)
+                    if old and old[1]!=채널.id:
+                        try:
+                            previous=await self.channel_for(old[1])
+                            if previous.guild.id==guild.id: await pause_now(self.store,guild.id,previous,message_id=old[2])
+                        except (discord.HTTPException,ValueError):
+                            log.warning("Could not retire previous Maple NOW board")
+                    status="정보 조회 실패 · 자동 갱신 시 재시도" if failed else "최신 조회 정보 표시"
+                    await interaction.followup.send(f"{NOW_TITLE} 설치 완료 · {status}\n{message.jump_url}",ephemeral=True)
+                return
             async with self.lock:
+                now_row=now_config(self.store,guild.id)
+                if now_row and now_row[1]==채널.id:
+                    await interaction.followup.send("메이플 NOW 전용 채널에는 다른 상황판을 설치할 수 없습니다.",ephemeral=True); return
                 old=next((r for r in self.store.boards() if r[:2]==(guild.id,종류.value)),None)
                 embeds=await self.snapshot(종류.value,force=True)
                 message=await publish_board(self.store,guild.id,종류.value,채널,embeds,components=not self.rollback_pending())
@@ -344,6 +417,19 @@ class MapleBot(discord.Client):
         @app_commands.choices(종류=KINDS)
         async def remove(interaction:discord.Interaction,종류:app_commands.Choice[str]):
             await interaction.response.defer(ephemeral=True)
+            if 종류.value=="now":
+                async with self.lock:
+                    old=now_config(self.store,interaction.guild_id)
+                    if old:
+                        remove_now(self.store,interaction.guild_id)
+                        try:
+                            channel=await self.channel_for(old[1])
+                            if channel.guild.id==interaction.guild_id:
+                                await pause_now(self.store,interaction.guild_id,channel,message_id=old[2])
+                        except (discord.HTTPException,ValueError):
+                            log.warning("Could not pause removed Maple NOW board")
+                await interaction.followup.send("자동 갱신을 중지했습니다. 지난 방송은 남겨 둡니다.",ephemeral=True)
+                return
             async with self.lock:
                 old=next((r for r in self.store.boards() if r[:2]==(interaction.guild_id,종류.value)),None)
                 self.store.remove_board(interaction.guild_id,종류.value)
@@ -359,7 +445,8 @@ class MapleBot(discord.Client):
             async with self.lock:
                 rows=[r for r in self.store.boards() if r[0]==interaction.guild_id]
                 errors=await self.refresh_boards(rows,force=True)
-            msg=("갱신 실패 또는 이전 데이터 표시: "+", ".join(errors)) if errors else ("갱신 완료" if rows else "설치된 상황판이 없습니다.")
+                errors.extend(await self.refresh_now(interaction.guild_id,force=True))
+            msg=("갱신 실패 또는 이전 데이터 표시: "+", ".join(errors)) if errors else ("갱신 완료" if rows or now_config(self.store,interaction.guild_id) else "설치된 상황판이 없습니다.")
             await interaction.followup.send(msg,ephemeral=True)
         @self.tree.command(name="설정",description="현재 서버의 상황판 설치 현황을 확인합니다.")
         @app_commands.guild_only()
@@ -367,7 +454,10 @@ class MapleBot(discord.Client):
         @app_commands.checks.has_permissions(manage_guild=True)
         async def config(interaction:discord.Interaction):
             rows=[r for r in self.store.boards() if r[0]==interaction.guild_id]
-            await interaction.response.send_message("\n".join(f"{TITLES[k]}: <#{c}>" for _,k,c,_ in rows) or "설치된 상황판 없음",ephemeral=True)
+            lines=[f"{TITLES[k]}: <#{c}>" for _,k,c,_ in rows]
+            now_board=now_config(self.store,interaction.guild_id)
+            if now_board: lines.append(f"{NOW_TITLE}: <#{now_board[1]}>")
+            await interaction.response.send_message("\n".join(lines) or "설치된 상황판 없음",ephemeral=True)
         @self.tree.error
         async def command_error(interaction:discord.Interaction,error:app_commands.AppCommandError):
             log.warning("Command error: %s",type(error).__name__)
