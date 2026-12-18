@@ -4,7 +4,7 @@ from datetime import timedelta
 from urllib.parse import urlsplit
 import discord
 from .core import (TITLES, summarize_worlds, active_events, event_status, parse_time,
-                   official_page, maintenance_rows, patch_groups)
+                   official_page, maintenance_rows, patch_groups, KST)
 
 COLORS={"server":0x63C9A0,"sunday":0xE8B66A,"maintenance":0xDF916B,"update":0x86A9E8,"event":0xB6A4E8}
 OLD_PATCH=0x62666F
@@ -93,23 +93,23 @@ def render_sunday(e,payload,now):
     if not row:
         e.description="다음 썬데이 메이플 공지 공개 대기 중"
         return [e]
-    status=event_status(row,now)
     start,end=map(parse_time,(row.get("date_event_start"),row.get("date_event_end")))
+    today=now.astimezone(KST).date()
+    monday=today-timedelta(days=today.weekday())
+    weeks=max(0,(monday-start.date()).days//7+1) if start and start.date()<monday else 0
+    label="최신" if not weeks else f"{weeks}주 전" if weeks<=4 else "1달 전" if weeks<13 else "3달 전"
     schedule=f"**{korean_date(start,True)}**"
     if start and end:
-        end_time=f"{end:%H:%M}" if start.date()==end.date() else f"{korean_date(end,True)} {end:%H:%M}"
-        schedule+=f"\n{start:%H:%M} ~ {end_time}"
-    e.description=f"**{status}**\n\n{schedule}\n\n{notice_link(row,'공식 이벤트 페이지','Event/Ongoing')}"
-    if status=="종료": e.description+="\n다음 공지 공개 대기 중"
+        schedule+=f"\n{start:%H:%M} ~ {end:%H:%M}"
+    e.description=f"**{label}**\n\n{schedule}"
+    url=row.get("url")
+    e.url=url if official_page(url) and len(url)<=512 else "https://maplestory.nexon.com/News/Event/Ongoing"
     images=payload.get("images",[])
-    if not images:
+    if images:
+        e.set_image(url=images[0])
+    else:
         e.description+="\n포스터 미확인 · 공식 원문 참고"
-        return [e]
-    # One Discord message can contain at most ten embeds.
-    if len(images)>10:
-        e.description+=f"\n… 외 {len(images)-10}장 · 공식 이벤트 페이지 참고"
-    e.set_image(url=images[0])
-    return [e]+[discord.Embed(color=e.color).set_image(url=url) for url in images[1:10]]
+    return [e]
 
 def render_events(e,payload,now):
     e.title="메이플스토리 이벤트"
