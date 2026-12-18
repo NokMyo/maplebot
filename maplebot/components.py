@@ -71,15 +71,37 @@ def maintenance_body(embed):
     children.extend([separator(),ui.ActionRow(ui.Button(style=discord.ButtonStyle.link,label=label,url=url))])
     return children
 
+def sunday_body(first):
+    children=[]
+    status,sep,schedule=(first.description or "").partition("\n\n")
+    if status: children.append(text(status))
+    if sep and schedule:
+        date,_,rest=schedule.partition("\n")
+        children.extend([separator(),text("## "+date.removeprefix("**").removesuffix("**")+("\n"+rest if rest else ""))])
+    if first.image.url:
+        children.extend([separator(),ui.MediaGallery(discord.MediaGalleryItem(first.image.url))])
+    stale=warning(first)
+    if stale: children.extend([separator(),stale])
+    # Link buttons are native, not visual simulations. Keep the full-size CDN URL.
+    buttons=[ui.Button(style=discord.ButtonStyle.link,
+                       label="공식 이벤트 페이지" if first.url else "공식 이벤트 목록",
+                       url=first.url or "https://maplestory.nexon.com/News/Event/Ongoing")]
+    if first.image.url and len(first.image.url)<=512:
+        buttons.append(ui.Button(style=discord.ButtonStyle.link,label="원본 이미지 보기",url=first.image.url))
+    children.extend([separator(),ui.ActionRow(*buttons)])
+    return children
+
 def build_layout(kind,embeds):
     """No legacy embeds/content are sent with the returned view."""
     view=ui.LayoutView(timeout=None)
-    for index,embed in enumerate(embeds):
+    for embed in embeds:
         children=[]
         title=text("## "+embed.title) if kind in {"maintenance","sunday"} and embed.title else heading(embed)
         if title: children.append(title)
         if kind=="maintenance":
             children.extend(maintenance_body(embed))
+        elif kind=="sunday":
+            children.extend(sunday_body(embed))
         elif kind=="event" and embed.description:
             children.append(separator())
             children.extend(event_body(embed.description))
@@ -87,23 +109,11 @@ def build_layout(kind,embeds):
             children.append(text(embed.description))
         if kind=="server":
             children.extend(server_body(embed))
-        if kind=="sunday" and embed.image.url:
-            url=embed.image.url
-            if children: children.append(separator())
-            children.append(ui.MediaGallery(discord.MediaGalleryItem(url)))
-        if kind=="sunday" and index==0 and embed.url:
-            buttons=[ui.Button(style=discord.ButtonStyle.link,label="공식 이벤트 페이지",url=embed.url)]
-            if embed.image.url and len(embed.image.url)<=512:
-                buttons.append(ui.Button(style=discord.ButtonStyle.link,label="원본 이미지 보기",url=embed.image.url))
-            children.extend([separator(),ui.ActionRow(*buttons)])
-        stale=warning(embed)
-        if stale: children.extend([separator(),stale])
+        if kind!="sunday":
+            stale=warning(embed)
+            if stale: children.extend([separator(),stale])
         if children:
-            # Separate single-image galleries avoid Discord's multi-image grid.
-            if kind=="sunday" and index>0:
-                for child in children: view.add_item(child)
-            else:
-                view.add_item(ui.Container(*children,accent_colour=embed.colour))
+            view.add_item(ui.Container(*children,accent_colour=embed.colour))
     if view.total_children_count>40 or view.content_length()>4000:
         raise ValueError("Components V2 dashboard exceeds Discord limits")
     return view

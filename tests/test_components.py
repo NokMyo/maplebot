@@ -45,6 +45,34 @@ class ComponentTests(unittest.TestCase):
         self.assertIn("최신",texts(p))
         self.assertLessEqual(v.total_children_count,40)
         self.assertLessEqual(v.content_length(),4000)
+    def test_sunday_large_left_aligned_date_and_original_buttons(self):
+        url="https://lwi.nexon.com/maplestory/original.png?raw=1"
+        view,p=parts("sunday",{"event":event("썬데이 메이플",2,2,7),"images":[url]},True)
+        self.assertEqual(len(view.to_components()),1)
+        children=view.to_components()[0]["components"]
+        self.assertIn("## 12월 20일 일요일",texts(p))
+        self.assertIn("◆ 최신",texts(p))
+        self.assertEqual(children[-1]["type"],1)
+        self.assertEqual([b["style"] for b in children[-1]["components"]],[5,5])
+        self.assertEqual(children[-1]["components"][1]["url"],url)
+        self.assertIn("갱신 실패",texts(p))
+
+    def test_sunday_missing_or_invalid_data_has_safe_official_link(self):
+        row=event("썬데이 메이플",0,0,7)
+        row["date_event_start"]=None
+        row["url"]="https://[invalid"
+        view,p=parts("sunday",{"event":row,"images":["https://invalid.example/poster.png"]})
+        self.assertIn("개최일 미확인",texts(p))
+        self.assertNotIn("최신",texts(p))
+        self.assertFalse(any(x["type"]==12 for x in p))
+        self.assertEqual([x["url"] for x in p if x["type"]==2],["https://maplestory.nexon.com/News/Event/Ongoing"])
+
+    def test_sunday_long_original_keeps_gallery_without_invalid_button(self):
+        url="https://lwi.nexon.com/maplestory/original.png?raw="+"x"*600
+        _,p=parts("sunday",{"event":event("썬데이 메이플",2,2,7),"images":[url]})
+        self.assertEqual([x["items"][0]["media"]["url"] for x in p if x["type"]==12],[url])
+        self.assertEqual(len([x for x in p if x["type"]==2]),1)
+
     def test_server_order_and_legend(self):
         payload=[{"info":{"_id":name,"name":name},"data":[probe("channel-1","Channel 1")]} for name in ["스카니아","제니스","루나"]]
         _,p=parts("server",payload)

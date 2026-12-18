@@ -88,28 +88,64 @@ def render_server(e,payload,now):
     e.add_field(name="\u200b",value="🟢 정상　🟡 지연　🔴 장애　⚪ 미확인\n수집된 채널 기준 · 5분 초과 데이터 미확인",inline=False)
     return [e]
 
+def sunday_age(start,now):
+    """Calendar weeks start Monday in KST; 5–8 weeks = about one month, etc."""
+    if not start: return "개최일 미확인"
+    start_day=start.astimezone(KST).date()
+    today=now.astimezone(KST).date()
+    weeks=((today-timedelta(days=today.weekday()))-
+           (start_day-timedelta(days=start_day.weekday()))).days//7
+    if weeks<=0: return "최신"
+    if weeks<=4: return f"{weeks}주 전"
+    return f"{(weeks-1)//4}달 전"
+
+def sunday_url_parts(url):
+    if not isinstance(url,str) or any(c.isspace() or ord(c)<32 or c=="\\" for c in url):
+        return None
+    try:
+        p=urlsplit(url)
+        if p.scheme=="https" and p.username is None and p.password is None and p.port in (None,443):
+            return p
+    except ValueError:
+        pass
+    return None
+
+def sunday_notice_url(url):
+    p=sunday_url_parts(url)
+    if p and len(url)<=512 and official_page(url) and re.fullmatch(r"/News/Event/(?:Ongoing/|Closed/)?\d+/?",p.path,re.I):
+        return url
+    return None
+
+def sunday_poster_url(url):
+    p=sunday_url_parts(url)
+    if p and len(url)<=2048 and p.hostname in {"lwi.nexon.com","ssl.nexon.com","maplestory.nexon.com","m.maplestory.nexon.com"} and re.search(r"\.(png|jpg|jpeg|gif|webp)$",p.path,re.I):
+        return url
+    return None
+
 def render_sunday(e,payload,now):
     row=payload.get("event")
     if not row:
         e.description="다음 썬데이 메이플 공지 공개 대기 중"
         return [e]
     start,end=map(parse_time,(row.get("date_event_start"),row.get("date_event_end")))
-    today=now.astimezone(KST).date()
-    monday=today-timedelta(days=today.weekday())
-    weeks=max(0,(monday-start.date()).days//7+1) if start and start.date()<monday else 0
-    label="최신" if not weeks else f"{weeks}주 전" if weeks<=4 else "1달 전" if weeks<13 else "3달 전"
+    age=sunday_age(start,now)
+    if age!="최신": e.colour=OLD_PATCH
+    e.url=sunday_notice_url(row.get("url"))
     schedule=f"**{korean_date(start,True)}**"
-    if start and end:
+    if start and end and end>=start:
         end_time=f"{end:%H:%M}" if start.date()==end.date() else f"{korean_date(end,True)} {end:%H:%M}"
-        schedule+=f"\n{start:%H:%M} ~ {end_time}"
-    e.description=f"**{label}**\n\n{schedule}"
-    url=row.get("url")
-    e.url=url if official_page(url) and len(url)<=512 else "https://maplestory.nexon.com/News/Event/Ongoing"
-    images=payload.get("images",[])
-    if images:
-        e.set_image(url=images[0])
+        schedule+=f"\n{start:%H:%M} — {end_time}"
     else:
+        schedule+="\n일정 미확인"
+    e.description=f"**◆ {age}**\n\n{schedule}"
+    label="공식 이벤트 페이지" if e.url else "공식 이벤트 목록"
+    e.add_field(name=label,value=f"[{label}]({e.url or 'https://maplestory.nexon.com/News/Event/Ongoing'})",inline=False)
+    images=list(dict.fromkeys(url for url in (payload.get("images") or []) if sunday_poster_url(url)))
+    if not images:
         e.description+="\n포스터 미확인 · 공식 원문 참고"
+        return [e]
+    # Show just the first valid poster, using the untouched original CDN URL.
+    e.set_image(url=images[0])
     return [e]
 
 def render_events(e,payload,now):

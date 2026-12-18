@@ -110,7 +110,7 @@ class BoardTests(unittest.IsolatedAsyncioTestCase):
         url="https://lwi.nexon.com/maplestory/2026/sunday.png"
         e=render("sunday",{"event":row,"images":[url]},NOW,NOW)[0].to_dict()
         self.assertEqual(e["image"]["url"],url)
-        self.assertIn("진행 예정",e["description"])
+        self.assertIn("◆ 최신",e["description"])
 
 class InstallTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_v2_payload_does_not_replace_cached_snapshot(self):

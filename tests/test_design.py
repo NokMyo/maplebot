@@ -120,6 +120,20 @@ class DesignTests(unittest.TestCase):
         self.assertEqual([e.image.url for e in embeds],images[:1])
         self.assertEqual(embeds[0].url,row["url"])
 
+    def test_sunday_kst_calendar_week_age_and_colors(self):
+        for weeks,label in [(0,"최신"),(1,"1주 전"),(2,"2주 전"),(3,"3주 전"),(4,"4주 전"),(5,"1달 전"),(8,"1달 전"),(9,"2달 전"),(13,"3달 전"),(17,"4달 전")]:
+            with self.subTest(weeks=weeks):
+                row=event("썬데이 메이플",2-7*weeks,3-7*weeks,7)
+                e=render("sunday",{"event":row,"images":[]},NOW,NOW)[0]
+                self.assertIn("◆ "+label,e.description)
+                self.assertEqual(e.colour.value,0xE8B66A if weeks==0 else 0x62666F)
+
+    def test_sunday_selects_first_valid_original(self):
+        url="https://lwi.nexon.com/maplestory/original.png?raw=1"
+        images=["https://bad.example/fake.png","https://user@lwi.nexon.com/fake.png",url,"https://lwi.nexon.com/another.png"]
+        embeds=render("sunday",{"event":event("썬데이 메이플",2,3,7),"images":images},NOW,NOW)
+        self.assertEqual([e.image.url for e in embeds],[url])
+
     def test_no_invented_update_details_for_unavailable_article(self):
         rows=[notice("1.2.422","2026-12-17T09:00:00+09:00",2,[])]
         e=render("update",rows,NOW,NOW)[0].to_dict()
@@ -133,7 +147,7 @@ class DesignTests(unittest.TestCase):
         self.assertIn("최신",e["description"])
         self.assertEqual(e["image"]["url"],url)
         self.assertIn("12월 20일 일요일",e["description"])
-        self.assertIn("\n12:00 ~ 12월 21일 월요일 12:00",e["description"])
+        self.assertIn("\n12:00 — 12월 21일 월요일 12:00",e["description"])
         self.assertEqual(e["url"],row["url"])
     def test_maintenance_expired_window_not_claimed_complete(self):
         row={"title":"12/18(금) 서버 점검(03:00~09:00)","date":"2026-12-17T00:00:00+09:00","url":"https://maplestory.nexon.com/News/Notice/123"}
