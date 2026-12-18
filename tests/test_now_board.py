@@ -262,5 +262,81 @@ class NowBoardTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("● LIVE",card(m))
         self.assertEqual(len(self.alerts()),0)
 
+
+    async def test_community_to_video_preserves_schedule_alert_and_nexon_button(self):
+        schedule=row("community:post1",post_id="post1",nexon_url="https://nexon.link/bHU",youtube_url=None)
+        first=await self.publish(payload(schedule))
+        self.assertIn("https://nexon.link/bHU",card(first))
+        video=row("video1",post_id="post1",nexon_url="https://nexon.link/bHU")
+        await self.publish(payload(video))
+        self.assertEqual(len(self.alerts()),1)
+        await self.publish(payload({**video,"status":"live"}),NOW+timedelta(days=1))
+        self.assertEqual(len(self.alerts()),2)
+        await self.publish(payload(history=[{**video,"status":"ended"}]),NOW+timedelta(days=1))
+        self.assertIn("https://nexon.link/bHU",card(list(self.ch.messages.values())[-2]))
+        self.assertEqual(len(self.alerts()),2)
+        self.assertIsNotNone(self.db.db.execute("SELECT 1 FROM now_alerts WHERE event='video1' AND kind='scheduled'").fetchone())
+
+    async def test_migrate_prior_video_alert_when_community_only_remains(self):
+        video=row("video1")
+        await self.publish(payload(video))
+        # Simulate historical ledger written by v1.3.0.
+        with self.db.db:
+            self.db.db.execute("DELETE FROM now_alerts WHERE event != 'video1'")
+        await self.publish(payload(row("community:post1",post_id="post1",youtube_url=None)))
+        self.assertEqual(len(self.alerts()),1)
+
+    async def test_community_link_wrong_host_ignored(self):
+        m=await self.publish(payload(row("community:post1",nexon_url="https://nexon.link.evil.invalid/bHU")))
+        self.assertNotIn("evil.invalid",card(m))
+
+    async def test_known_community_link_survives_source_window_and_replay(self):
+        video=row("video1",post_id="post1",nexon_url="https://nexon.link/bHU")
+        await self.publish(payload(video))
+        plain=row("video1",status="live")
+        live=await self.publish(payload(plain),NOW+timedelta(days=1))
+        self.assertIn("https://nexon.link/bHU",card(live))
+        await self.publish(payload(history=[{**plain,"status":"ended"}]),NOW+timedelta(days=1))
+        archive=list(self.ch.messages.values())[-2]
+        self.assertIn("https://nexon.link/bHU",card(archive))
+        await self.publish(payload(history=[{**plain,"status":"ended"}]),NOW+timedelta(days=1))
+        self.assertIn("https://nexon.link/bHU",card(archive))
+
+    async def test_distinct_video_ids_on_same_day_each_alert(self):
+        first=row("video1")
+        second=row("video2",NOW+timedelta(days=1,hours=2))
+        await self.publish(payload(first))
+        await self.publish(payload(second))
+        self.assertEqual(len(self.alerts()),2)
+
+    async def test_first_video_seen_live_backfills_scheduled_alias(self):
+        scheduled=row("community:post1",post_id="post1")
+        await self.publish(payload(scheduled))
+        video=row("video1",post_id="post1",status="live")
+        await self.publish(payload(video),NOW+timedelta(days=1))
+        self.assertEqual(len(self.alerts()),2)
+        self.assertIsNotNone(self.db.db.execute("SELECT 1 FROM now_alerts WHERE event='video1' AND kind='scheduled'").fetchone())
+
+    async def test_community_failure_keeps_verified_live_visible(self):
+        verified=row("video1",NOW,status="live")
+        m=await self.publish({**payload(verified),"community_error":True})
+        self.assertIn("● LIVE",card(m))
+        self.assertIn("커뮤니티 공지 확인 불가",card(m))
+        self.assertEqual(len(self.alerts()),1)
+
+    async def test_community_error_still_archives_confirmed_ended_video(self):
+        live=row("video1",NOW,status="live")
+        await self.publish(payload(live))
+        latest=await self.publish({**payload(history=[{**live,"status":"ended"}]),"community_error":True})
+        self.assertIn("방송 정보 확인 불가",card(latest))
+        self.assertNotIn("마지막 확인 정보",card(latest))
+        self.assertTrue(any("방송 종료" in card(m) for m in self.ch.messages.values() if m.view))
+        self.assertEqual(len(self.alerts()),1)
+
+    async def test_new_post_for_same_exact_community_schedule_is_not_new_broadcast(self):
+        await self.publish(payload(row("community:post1",post_id="post1")))
+        await self.publish(payload(row("community:post2",post_id="post2")))
+        self.assertEqual(len(self.alerts()),1)
+
 if __name__=="__main__":
     unittest.main()

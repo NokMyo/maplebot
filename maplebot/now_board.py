@@ -82,7 +82,10 @@ def _url(value, hosts=None, limit=512):
 def _buttons(row, latest):
     row = row or {}
     raw = row.get("url")
-    nexon_url = _url(raw, {"live.nexon.com", "maplestory.nexon.com", "m.maplestory.nexon.com"})
+    direct_nexon = _url(raw, {"live.nexon.com", "maplestory.nexon.com", "m.maplestory.nexon.com"})
+    short_nexon = _url(row.get("nexon_url"), {"nexon.link"})
+    nexon_url = (direct_nexon if not latest and direct_nexon and urlsplit(direct_nexon).path.startswith("/replays/")
+                 else short_nexon or direct_nexon)
     youtube_url = (_url(row.get("youtube_url"), {"youtube.com","www.youtube.com","youtu.be","m.youtube.com"})
                    or _url(raw, {"youtube.com","www.youtube.com","youtu.be","m.youtube.com"}))
     links=[]
@@ -92,6 +95,8 @@ def _buttons(row, latest):
     else:
         if nexon_url and urlsplit(nexon_url).path.startswith("/replays/"):
             links.append(("넥슨 다시보기",nexon_url))
+        elif nexon_url and urlsplit(nexon_url).hostname=="nexon.link":
+            links.append(("넥슨 방송 링크",nexon_url))
         else:
             links.append(("전체 방송 목록",NEXON))
         if youtube_url:
@@ -122,7 +127,7 @@ def _title(row):
     return discord.utils.escape_markdown(discord.utils.escape_mentions(value))
 
 
-def now_layout(row, now, *, latest=True, failed=False):
+def now_layout(row, now, *, latest=True, failed=False, community_failed=False):
     title = "## Maple NOW" + (" · ◆ 최신" if latest else "")
     accent = GOLD if latest else GRAY
     children=[text(title)]
@@ -163,7 +168,9 @@ def now_layout(row, now, *, latest=True, failed=False):
     elif failed:
         children.append(text("공식 방송 정보를 확인하는 중입니다."))
     else:
-        children.append(text("## 예정된 방송 없음\n-# 공식 유튜브에 공개된 방송 일정이 없습니다."))
+        children.append(text("## 예정된 방송 없음\n-# 공식 유튜브 방송 및 커뮤니티에 공개된 방송 일정이 없습니다."))
+    if latest and not failed and community_failed:
+        children.append(text("-# 커뮤니티 공지 확인 불가"))
     warning, links = _buttons(row,latest)
     if warning:
         children.append(warning)
@@ -218,15 +225,58 @@ def _dirty(store,guild,channel):
         store.db.execute("UPDATE now_latest SET dirty=1 WHERE guild=? AND channel=?",(guild,channel))
 
 
-def _claim_alert(store,guild,row,kind):
-    # Reserve before the network call, not after: even an ambiguous timeout or
-    # process crash must not cause a repeated @everyone on restart.
+def _same_event(row,previous):
+    if not previous:
+        return False
+    if row.get("id")==previous.get("id"):
+        return True
+    if row.get("post_id") and row.get("post_id")==previous.get("post_id"):
+        return True
+    # Without an explicit post/video association, only link a community-only
+    # card to a video with the same confirmed timestamp, never two video IDs.
+    one_post=(str(row.get("id","")).startswith("community:") or
+              str(previous.get("id","")).startswith("community:"))
+    a=parse_time(row.get("start"))
+    b=parse_time(previous.get("start"))
+    return bool(one_post and a and a==b and not row.get("date_only") and not previous.get("date_only"))
+
+
+def _alert_aliases(row):
+    aliases={str(row["id"])}
+    if row.get("post_id"):
+        aliases.add("community:"+str(row["post_id"]))
+        stamp=parse_time(row.get("post_start") or (row.get("start") if str(row["id"]).startswith("community:") else None))
+        if stamp:
+            aliases.add("community-time:"+stamp.isoformat())
+    return aliases
+
+
+def _claim_alert(store,guild,row,kind,previous=None):
+    # Keep old video IDs in the ledger for rollback. Register every known alias
+    # even if one was already reserved (community post -> upcoming video).
+    aliases=_alert_aliases(row)
+    if _same_event(row,previous):
+        aliases.update(_alert_aliases(previous))
+    aliases=sorted(aliases)
+    slots=",".join("?" for _ in aliases)
     with store.db:
-        result=store.db.execute("INSERT OR IGNORE INTO now_alerts VALUES(?,?,?)",(guild,str(row["id"]),kind))
-    return result.rowcount==1
+        # Acquire the SQLite write lock before checking aliases for this kind.
+        store.db.execute("INSERT OR IGNORE INTO now_alerts VALUES(?,?,?)",
+                         (guild,aliases[0],kind))
+        inserted=store.db.execute("SELECT changes()").fetchone()[0]
+        known=store.db.execute(
+            "SELECT COUNT(*) FROM now_alerts WHERE guild=? AND kind=? AND event IN ("+slots+")",
+            (guild,kind,*aliases)).fetchone()[0]
+        # Backfill all previously claimed kinds, including scheduled when a
+        # video is first observed LIVE, so legacy releases recognize its ID.
+        kinds=store.db.execute("SELECT DISTINCT kind FROM now_alerts WHERE guild=? AND event IN ("+slots+")",
+                               (guild,*aliases)).fetchall()
+        store.db.executemany("INSERT OR IGNORE INTO now_alerts VALUES(?,?,?)",
+                             [(guild,alias,k) for (k,) in kinds for alias in aliases])
+    return bool(inserted and known==1)
 
 
-async def _alert(store,guild,channel,row,now):
+async def _alert(store,guild,channel,row,now,previous=None):
     status=row.get("status")
     start=parse_time(row.get("start"))
     if status=="scheduled":
@@ -238,11 +288,12 @@ async def _alert(store,guild,channel,row,now):
         kind="live"
         link=(_url(row.get("youtube_url"),{"www.youtube.com","youtube.com","youtu.be","m.youtube.com"})
               or _url(row.get("url"),{"live.nexon.com","www.youtube.com","youtube.com","youtu.be","m.youtube.com"})
+              or _url(row.get("nexon_url"),{"nexon.link"})
               or NEXON)
         content=f"@everyone 메이플 NOW 방송이 시작되었습니다.\n[방송 시청하기]({link})"
     else:
         return False
-    if not _claim_alert(store,guild,row,kind):
+    if not _claim_alert(store,guild,row,kind,previous):
         return False
     _dirty(store,guild,channel.id)
     try:
@@ -254,10 +305,18 @@ async def _alert(store,guild,channel,row,now):
     return True
 
 
+def _retain_community(row,previous):
+    if not _same_event(row,previous):
+        return row
+    keys=("post_id","post_url","post_start","nexon_url","youtube_url","thumbnail")
+    return {**{k:previous[k] for k in keys if previous.get(k)},
+            **{k:v for k,v in row.items() if v is not None or k not in keys}}
+
+
 def _keep_precision(row,previous):
     """A replay card can contain only a day; retain known time on that day."""
     if (not row.get("date_only") or not previous or previous.get("date_only")
-            or previous.get("id")!=row.get("id")):
+            or not _same_event(row,previous)):
         return row
     day=parse_time(row.get("start"))
     confirmed=parse_time(previous.get("start"))
@@ -359,6 +418,8 @@ async def publish_now(store,guild,channel,payload,now,failed=False):
         failed=True
     else:
         current=payload.get("current")
+        if current:
+            current=_retain_community(current,previous)
         history={str(row["id"]):row for row in payload.get("history",[]) if row.get("status")=="ended"}
         if current and current.get("status")=="ended":
             history[str(current["id"])]=current
@@ -373,15 +434,20 @@ async def publish_now(store,guild,channel,payload,now,failed=False):
                                       (guild,channel.id,str(row["id"]))).fetchone()
             # Prefer a known exact start over a date-only replay card, provided
             # the official calendar day and broadcast identity still match.
-            row=_keep_precision(row,json.loads(existing[1]) if existing else previous)
+            confirmed=json.loads(existing[1]) if existing else previous
+            row=_retain_community(_keep_precision(row,confirmed),confirmed)
             reuse=old if not existing and not dirty and previous and previous.get("id")==row.get("id") else None
             added=await _archive(store,guild,channel,row,now,existing,reuse)
             if reuse:
                 old=None
             dirty=dirty or added
         if current:
-            dirty=await _alert(store,guild,channel,current,now) or dirty
-    view=now_layout(current,now,failed=failed)
+            dirty=await _alert(store,guild,channel,current,now,previous) or dirty
+        elif payload.get("community_error"):
+            failed=True
+            if previous and not any(_same_event(row,previous) for row in history):
+                current=previous
+    view=now_layout(current,now,failed=failed,community_failed=bool((payload or {}).get("community_error")))
     if old is None or dirty:
         latest=await channel.send(view=view,allowed_mentions=NONE)
         try:

@@ -107,8 +107,8 @@ class Sources:
 
     async def fetch(self,kind,force=False):
         if kind=="now":
-            from .now_source import fetch_now
-            return await fetch_now(self.session)
+            from .now_community import fetch_combined_now
+            return await fetch_combined_now(self.session)
         if kind=="server": return await self.json(MAPLESTATUS)
         if kind=="maintenance": return self.rows(await self.nexon("notice"),"notice")
         if kind=="update": return await self.updates()
