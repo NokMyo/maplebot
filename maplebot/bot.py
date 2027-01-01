@@ -13,7 +13,7 @@ from .core import TITLES, INTERVALS, KST, Store
 from .boards import render
 from .components import build_layout, retired_layout
 from .sources import Sources
-from .now_board import publish_now, now_configs, now_config, remove_now, pause_now, now_layout
+from .now_board import publish_now, now_configs, now_config, remove_now, pause_now, now_layout, alert_settings, send_alert
 from .update_control import (Control, GitRelease, UpdateError, is_owner, rollback_target,
                              read_json, write_json)
 import time
@@ -108,9 +108,7 @@ async def board_alert(store,guild,kind,channel,message,embeds):
         store.db.execute("INSERT OR REPLACE INTO board_mentions VALUES(?,?,?,?)",
                          (guild,kind,message.id,value))
     if old and old[0]==message.id:
-        await channel.send(content=f"@everyone {TITLES[kind]} 상황판이 변경됐어요. <{message.jump_url}>",
-                           allowed_mentions=discord.AllowedMentions(everyone=True,users=False,roles=False,replied_user=False),
-                           suppress_embeds=True)
+        await send_alert(store,guild,channel,f"{TITLES[kind]} 상황판이 변경됐어요. <{message.jump_url}>")
 
 
 class MapleBot(discord.Client):
@@ -410,7 +408,8 @@ class MapleBot(discord.Client):
             if not all((perms.view_channel,perms.send_messages,perms.embed_links,perms.read_message_history)):
                 await interaction.followup.send("봇에 채널 보기, 메시지 보내기, 링크 첨부, 메시지 기록 읽기 권한이 필요합니다.",ephemeral=True); return
             if 종류.value=="now":
-                if not perms.mention_everyone:
+                enabled,mention,target=alert_settings(self.store,guild.id)
+                if enabled and mention and target is None and not perms.mention_everyone:
                     await interaction.followup.send("메이플 NOW 알림을 위해 @everyone 멘션 권한이 필요합니다.",ephemeral=True); return
                 async with self.lock:
                     if any(r[0]==guild.id and r[2]==채널.id for r in self.store.boards()):
@@ -481,16 +480,48 @@ class MapleBot(discord.Client):
                 errors.extend(await self.refresh_now(interaction.guild_id,force=True))
             msg=("갱신 실패 또는 이전 데이터 표시: "+", ".join(errors)) if errors else ("갱신 완료" if rows or now_config(self.store,interaction.guild_id) else "설치된 상황판이 없습니다.")
             await interaction.followup.send(msg,ephemeral=True)
-        @self.tree.command(name="설정",description="현재 서버의 상황판 설치 현황을 확인합니다.")
+        @self.tree.command(name="설정",description="상황판을 확인하고 서버 전체의 변경 알림을 설정합니다.")
         @app_commands.guild_only()
         @app_commands.default_permissions(manage_guild=True)
         @app_commands.checks.has_permissions(manage_guild=True)
-        async def config(interaction:discord.Interaction):
+        @app_commands.describe(알림="상황판 변경 알림 켜기 또는 끄기",멘션="@everyone 사용 여부",
+                               알림채널="변경 알림을 모아서 받을 채널",기본채널="각 상황판 채널에서 알림 받기로 복원")
+        async def config(interaction:discord.Interaction,알림:bool=None,멘션:bool=None,
+                         알림채널:discord.TextChannel=None,기본채널:bool=False):
+            await interaction.response.defer(ephemeral=True)
+            guild=interaction.guild
+            async with self.lock:
+                enabled,mention,target=alert_settings(self.store,guild.id)
+                if 알림채널 is not None and (기본채널 or 알림채널.guild.id!=guild.id):
+                    await interaction.followup.send("같은 서버의 알림채널 또는 기본채널 중 하나만 선택해 주세요.",ephemeral=True)
+                    return
+                if 알림 is not None: enabled=알림
+                if 멘션 is not None: mention=멘션
+                if 기본채널: target=None
+                if 알림채널 is not None: target=알림채널.id
+                modified=기본채널 or any(v is not None for v in (알림,멘션,알림채널))
+                if modified and target and (enabled or 알림채널 is not None):
+                    dest=알림채널 or guild.get_channel(target)
+                    perms=dest.permissions_for(guild.me) if dest else None
+                    if not perms or not perms.view_channel or not perms.send_messages:
+                        await interaction.followup.send("봇이 보고 메시지를 보낼 수 있는 알림채널을 선택해 주세요.",ephemeral=True)
+                        return
+                    if enabled and mention and not perms.mention_everyone:
+                        await interaction.followup.send("알림채널에 @everyone 권한을 주거나 멘션을 꺼 주세요.",ephemeral=True)
+                        return
+                if modified:
+                    with self.store.db:
+                        self.store.db.execute("INSERT OR REPLACE INTO dashboard_alert_settings VALUES(?,?,?,?)",
+                                              (guild.id,enabled,mention,target))
             rows=[r for r in self.store.boards() if r[0]==interaction.guild_id]
             lines=[f"{TITLES[k]}: <#{c}>" for _,k,c,_ in rows]
             now_board=now_config(self.store,interaction.guild_id)
             if now_board: lines.append(f"{NOW_TITLE}: <#{now_board[1]}>")
-            await interaction.response.send_message("\n".join(lines) or "설치된 상황판 없음",ephemeral=True)
+            if not lines: lines.append("설치된 상황판 없음")
+            lines.extend(["변경 알림 " + ("ON" if enabled else "OFF"),
+                          "@everyone " + ("ON" if mention else "OFF"),
+                          "알림 채널 " + (f"<#{target}>" if target else "각 상황판 채널")])
+            await interaction.followup.send("\n".join(lines),ephemeral=True,allowed_mentions=MENTIONS)
         @self.tree.error
         async def command_error(interaction:discord.Interaction,error:app_commands.AppCommandError):
             log.warning("Command error: %s",type(error).__name__)
