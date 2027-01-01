@@ -304,3 +304,63 @@ class RollbackBoardTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(new.pinned)
                 self.assertIn("자동 갱신이 중지",layout_text(new))
             finally: await bot.close()
+
+
+class AlertRoutingTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from unittest.mock import AsyncMock
+        self.bot=MapleBot("",":memory:")
+        self.addCleanup(self.bot.store.close)
+        self.config=self.bot.tree.get_command("설정").callback
+        self.guild=SimpleNamespace(id=1,me=None,get_channel=lambda i:self.dest if i==9 else None)
+        self.perms=SimpleNamespace(view_channel=True,send_messages=True,mention_everyone=True)
+        self.dest=SimpleNamespace(guild=self.guild,id=9,send=AsyncMock(),permissions_for=lambda m:self.perms)
+        self.source=SimpleNamespace(guild=self.guild,id=2,send=AsyncMock())
+        self.inter=SimpleNamespace(guild=self.guild,guild_id=1,response=AsyncMock(),followup=AsyncMock())
+
+    async def test_alert_switch_route_and_baseline(self):
+        from maplebot.bot import board_alert
+        from maplebot.now_board import alert_settings
+        async def update(value):
+            await board_alert(self.bot.store,1,"event",self.source,Message(1,self.source),
+                              [discord.Embed(description=value)])
+        await self.config(self.inter,알림채널=self.dest)
+        await update("A")
+        await update("B")
+        self.assertEqual(self.dest.send.await_args.kwargs["content"],"@everyone <#2>이 업데이트 됐음ㅋ..")
+        await self.config(self.inter,알림=False)
+        await update("C")
+        await self.config(self.inter,알림=True,멘션=False)
+        await update("C")
+        self.dest.send.assert_awaited_once()
+        await update("D")
+        self.assertEqual(self.dest.send.await_args.kwargs["content"],"<#2>이 업데이트 됐음ㅋ..")
+        self.assertFalse(self.dest.send.await_args.kwargs["allowed_mentions"].everyone)
+        self.source.send.assert_not_awaited()
+        self.assertEqual(alert_settings(self.bot.store,2),(True,True,None))
+        await self.config(self.inter,기본채널=True)
+        await update("E")
+        self.source.send.assert_awaited_once()
+
+    async def test_no_permission_or_deleted_channel(self):
+        from maplebot.now_board import alert_settings, send_alert
+        self.perms.mention_everyone=False
+        await self.config(self.inter,알림채널=self.dest)
+        self.assertIsNone(alert_settings(self.bot.store,1)[2])
+        await self.config(self.inter,멘션=False,알림채널=self.dest)
+        self.guild.get_channel=lambda i:None
+        await send_alert(self.bot.store,1,self.source,"test")
+        self.source.send.assert_not_awaited()
+        self.dest.send.assert_not_awaited()
+
+    async def test_broadcast_targets_configured_chat_once(self):
+        from test_now_board import FakeChannel, payload, row
+        from maplebot.now_board import publish_now
+        ch=FakeChannel()
+        ch.guild=self.guild
+        await self.config(self.inter,알림채널=self.dest)
+        for _ in range(2):
+            await publish_now(self.bot.store,1,ch,payload(row("video")),NOW)
+        self.dest.send.assert_awaited_once()
+        self.assertEqual(self.dest.send.await_args.kwargs["content"],"@everyone <#2>이 업데이트 됐음ㅋ..")
+        self.assertEqual(ch.sends,1)
