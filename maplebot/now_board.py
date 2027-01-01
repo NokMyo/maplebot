@@ -413,6 +413,7 @@ async def publish_now(store,guild,channel,payload,now,failed=False):
     old=await _fetch(channel,state[1]) if same else None
     previous=json.loads(state[2]) if state and state[2] else None
     dirty=bool(same and state[3])
+    change=None
     if failed or payload is None:
         current=previous or (payload or {}).get("current")
         failed=True
@@ -442,11 +443,19 @@ async def publish_now(store,guild,channel,payload,now,failed=False):
                 old=None
             dirty=dirty or added
         if current:
-            dirty=await _alert(store,guild,channel,current,now,previous) or dirty
+            announced=await _alert(store,guild,channel,current,now,previous)
+            dirty=announced or dirty
+            if same and previous and not announced and not payload.get("community_error"):
+                fields=("title","start","date_only","youtube_url","nexon_url","url")
+                if previous.get("status")==current.get("status") and any(
+                        previous.get(k)!=current.get(k) for k in fields):
+                    change="방송 정보가 변경됐어요."
         elif payload.get("community_error"):
             failed=True
             if previous and not any(_same_event(row,previous) for row in history):
                 current=previous
+        if same and previous and not current and any(_same_event(r,previous) for r in history):
+            change="방송이 종료됐어요."
     view=now_layout(current,now,failed=failed,community_failed=bool((payload or {}).get("community_error")))
     if old is None or dirty:
         latest=await channel.send(view=view,allowed_mentions=NONE)
@@ -467,4 +476,7 @@ async def publish_now(store,guild,channel,payload,now,failed=False):
         with store.db:
             store.db.execute("UPDATE now_latest SET current_data=?,dirty=0 WHERE guild=?",(_json(current),guild))
         await _pin(latest)
+    if change:
+        await channel.send(content=f"@everyone 메이플 NOW {change} <{latest.jump_url}>",
+                           allowed_mentions=EVERYONE,suppress_embeds=True)
     return latest
