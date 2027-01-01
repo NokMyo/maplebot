@@ -446,7 +446,9 @@ async def publish_now(store,guild,channel,payload,now,failed=False):
             announced=await _alert(store,guild,channel,current,now,previous)
             dirty=announced or dirty
             if same and previous and not announced and not payload.get("community_error"):
-                fields=("title","start","date_only","youtube_url","nexon_url","url")
+                fields=("title","start","date_only")
+                if current["id"]==previous["id"]:
+                    fields+=("youtube_url","nexon_url","url")
                 if previous.get("status")==current.get("status") and any(
                         previous.get(k)!=current.get(k) for k in fields):
                     change="방송 정보가 변경됐어요."
@@ -456,6 +458,15 @@ async def publish_now(store,guild,channel,payload,now,failed=False):
                 current=previous
         if same and previous and not current and any(_same_event(r,previous) for r in history):
             change="방송이 종료됐어요."
+    if change and not state[3]:
+        # Reserve before sending. A retry must only rebuild the latest card.
+        _dirty(store,guild,channel.id)
+        dirty=True
+        try:
+            await channel.send(content=f"@everyone 메이플 NOW {change}",
+                               allowed_mentions=EVERYONE,suppress_embeds=True)
+        except (discord.HTTPException,TimeoutError):
+            log.warning("Maple NOW change delivery uncertain")
     view=now_layout(current,now,failed=failed,community_failed=bool((payload or {}).get("community_error")))
     if old is None or dirty:
         latest=await channel.send(view=view,allowed_mentions=NONE)
@@ -476,7 +487,4 @@ async def publish_now(store,guild,channel,payload,now,failed=False):
         with store.db:
             store.db.execute("UPDATE now_latest SET current_data=?,dirty=0 WHERE guild=?",(_json(current),guild))
         await _pin(latest)
-    if change:
-        await channel.send(content=f"@everyone 메이플 NOW {change} <{latest.jump_url}>",
-                           allowed_mentions=EVERYONE,suppress_embeds=True)
     return latest
