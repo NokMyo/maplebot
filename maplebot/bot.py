@@ -1,5 +1,6 @@
 """Fixed-message Discord dashboards with per-guild configuration."""
 import asyncio
+import json
 import logging
 import os
 from datetime import datetime
@@ -83,6 +84,29 @@ async def publish_board(store,guild,kind,channel,embeds,*,components=True):
         try: await message.pin(reason="도빵선생 디스코드 앱 고정 상황판")
         except discord.Forbidden: log.warning("Cannot pin board %s",message.id)
     return message
+
+async def board_alert(store,guild,kind,channel,message,embeds):
+    if kind not in {"event","sunday"}:
+        return
+    card=embeds[0]
+    description=card.description or ""
+    if kind=="sunday" and description.startswith("**◆ "):
+        description=description.partition("\n")[2]  # Ignore elapsed weeks.
+    value=json.dumps([description,card.url,card.image.url],ensure_ascii=False)
+    with store.db:
+        store.db.execute("""CREATE TABLE IF NOT EXISTS board_mentions(
+            guild INTEGER,kind TEXT,message INTEGER,value TEXT,PRIMARY KEY(guild,kind))""")
+        old=store.db.execute("SELECT message,value FROM board_mentions WHERE guild=? AND kind=?",
+                             (guild,kind)).fetchone()
+        if old and old[0]==message.id and old[1]==value:
+            return
+        store.db.execute("INSERT OR REPLACE INTO board_mentions VALUES(?,?,?,?)",
+                         (guild,kind,message.id,value))
+    if old and old[0]==message.id:
+        await channel.send(content=f"@everyone {TITLES[kind]} 상황판이 변경됐어요. <{message.jump_url}>",
+                           allowed_mentions=discord.AllowedMentions(everyone=True,users=False,roles=False,replied_user=False),
+                           suppress_embeds=True)
+
 
 class MapleBot(discord.Client):
     def __init__(self,key,path):
@@ -183,7 +207,9 @@ class MapleBot(discord.Client):
                 try:
                     channel=await self.channel_for(channel_id)
                     if channel.guild.id!=guild: raise ValueError("길드 불일치")
-                    await publish_board(self.store,guild,k,channel,embeds,components=not self.rollback_pending())
+                    message=await publish_board(self.store,guild,k,channel,embeds,components=not self.rollback_pending())
+                    if not self.failed.get(k) and not self.rollback_pending():
+                        await board_alert(self.store,guild,k,channel,message,embeds)
                 except Exception as exc:
                     log.warning("Board %s/%s: %s",guild,k,type(exc).__name__)
                     problems.append(TITLES[k])
@@ -408,6 +434,8 @@ class MapleBot(discord.Client):
                 if old and old[2]!=채널.id:
                     await self.retire(old)
                 note=" (메시지 고정 권한 확인 필요)" if not message.pinned else ""
+                if not self.failed.get(종류.value):
+                    await board_alert(self.store,guild.id,종류.value,채널,message,embeds)
                 status="정보 조회 실패 · 자동 갱신 시 재시도" if self.failed.get(종류.value) else "최신 조회 정보 표시"
                 await interaction.followup.send(f"{종류.name} 설치 완료 · {status}\n{message.jump_url}{note}",ephemeral=True)
         @self.tree.command(name="제거",description="선택한 상황판 자동 갱신을 중지합니다.")
