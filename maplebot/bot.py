@@ -86,13 +86,18 @@ async def publish_board(store,guild,kind,channel,embeds,*,components=True):
     return message
 
 async def board_alert(store,guild,kind,channel,message,embeds):
-    if kind not in {"event","sunday"}:
+    if kind not in {"event","sunday","maintenance"}:
         return
     card=embeds[0]
     description=card.description or ""
     if kind=="sunday" and description.startswith("**◆ "):
         description=description.partition("\n")[2]  # Ignore elapsed weeks.
-    value=json.dumps([description,card.url,card.image.url],ensure_ascii=False)
+    data=[description,card.url,card.image.url]
+    if kind=="maintenance":
+        # Relative countdowns and progress change on every poll.
+        data.extend((f.name,f.value) for f in card.fields
+                    if f.name in {"시작 시간","예정 종료","추가 점검 공지"})
+    value=json.dumps(data,ensure_ascii=False)
     with store.db:
         store.db.execute("""CREATE TABLE IF NOT EXISTS board_mentions(
             guild INTEGER,kind TEXT,message INTEGER,value TEXT,PRIMARY KEY(guild,kind))""")
