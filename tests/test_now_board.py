@@ -134,7 +134,7 @@ class NowBoardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.publish(payload(live))).id,current.id)
         self.assertEqual(len(self.alerts()),2)
 
-    async def test_ended_live_archives_as_own_message_without_notification(self):
+    async def test_ended_live_archives_and_notifies_once(self):
         live=row("a",NOW,"live")
         latest=await self.publish(payload(live))
         ended={**live,"status":"ended"}
@@ -146,8 +146,18 @@ class NowBoardTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(archived.pinned)
         self.assertIn("예정된 방송 없음",card(after))
         self.assertEqual(after.id,max(self.ch.messages))
-        self.assertEqual(len(self.alerts()),1)
+        self.assertIn("@everyone 메이플 NOW 방송이 종료",self.alerts()[-1].content)
         self.assertEqual((await self.publish(payload(history=[ended]))).id,after.id)
+        self.assertEqual(len(self.alerts()),2)
+
+    async def test_schedule_revision_notifies_once_before_latest(self):
+        await self.publish(payload(row("a")))
+        changed=payload(row("a",NOW+timedelta(days=2)))
+        latest=await self.publish(changed)
+        await self.publish(changed)
+        self.assertEqual(latest.id,max(self.ch.messages))
+        self.assertEqual(len(self.alerts()),2)
+        self.assertIn("@everyone 메이플 NOW 방송 정보",self.alerts()[-1].content)
 
     async def test_failure_never_announces_or_claims_no_schedule(self):
         initial=await self.publish(None,failed=True)
@@ -273,8 +283,8 @@ class NowBoardTests(unittest.IsolatedAsyncioTestCase):
         await self.publish(payload({**video,"status":"live"}),NOW+timedelta(days=1))
         self.assertEqual(len(self.alerts()),2)
         await self.publish(payload(history=[{**video,"status":"ended"}]),NOW+timedelta(days=1))
-        self.assertIn("https://nexon.link/bHU",card(list(self.ch.messages.values())[-2]))
-        self.assertEqual(len(self.alerts()),2)
+        self.assertIn("https://nexon.link/bHU",card([m for m in self.ch.messages.values() if m.view][-2]))
+        self.assertEqual(len(self.alerts()),3)
         self.assertIsNotNone(self.db.db.execute("SELECT 1 FROM now_alerts WHERE event='video1' AND kind='scheduled'").fetchone())
 
     async def test_migrate_prior_video_alert_when_community_only_remains(self):
@@ -297,7 +307,7 @@ class NowBoardTests(unittest.IsolatedAsyncioTestCase):
         live=await self.publish(payload(plain),NOW+timedelta(days=1))
         self.assertIn("https://nexon.link/bHU",card(live))
         await self.publish(payload(history=[{**plain,"status":"ended"}]),NOW+timedelta(days=1))
-        archive=list(self.ch.messages.values())[-2]
+        archive=[m for m in self.ch.messages.values() if m.view][-2]
         self.assertIn("https://nexon.link/bHU",card(archive))
         await self.publish(payload(history=[{**plain,"status":"ended"}]),NOW+timedelta(days=1))
         self.assertIn("https://nexon.link/bHU",card(archive))
@@ -331,7 +341,7 @@ class NowBoardTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("방송 정보 확인 불가",card(latest))
         self.assertNotIn("마지막 확인 정보",card(latest))
         self.assertTrue(any("방송 종료" in card(m) for m in self.ch.messages.values() if m.view))
-        self.assertEqual(len(self.alerts()),1)
+        self.assertEqual(len(self.alerts()),2)
 
     async def test_new_post_for_same_exact_community_schedule_is_not_new_broadcast(self):
         await self.publish(payload(row("community:post1",post_id="post1")))
