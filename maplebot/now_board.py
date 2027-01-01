@@ -34,7 +34,7 @@ async def send_alert(store,guild,source,content,*,broadcast=False):
         if destination is None or destination.guild.id!=guild:
             log.warning("Unavailable alert channel %s in guild %s",target,guild)
             return False
-        content=f"<#{source.id}>이 업데이트 됐음ㅋ.."
+        content=f"<#{source.id}>이 업데이트 됏음ㅋ.."
     local=broadcast and destination.id==source.id
     if local:
         _dirty(store,guild,source.id)
