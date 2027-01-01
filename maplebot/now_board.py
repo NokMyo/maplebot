@@ -17,6 +17,35 @@ NONE = discord.AllowedMentions.none()
 EVERYONE = discord.AllowedMentions(everyone=True, users=False, roles=False, replied_user=False)
 
 
+def alert_settings(store,guild):
+    store.db.execute("""CREATE TABLE IF NOT EXISTS dashboard_alert_settings(
+        guild INTEGER PRIMARY KEY, enabled INTEGER, mention INTEGER, channel INTEGER)""")
+    return store.db.execute("SELECT enabled,mention,channel FROM dashboard_alert_settings WHERE guild=?",
+                            (guild,)).fetchone() or (True,True,None)
+
+
+async def send_alert(store,guild,source,content,*,broadcast=False):
+    enabled,mention,target=alert_settings(store,guild)
+    if not enabled:
+        return False
+    destination=source
+    if target is not None:
+        destination=source.guild.get_channel(target)
+        if destination is None or destination.guild.id!=guild:
+            log.warning("Unavailable alert channel %s in guild %s",target,guild)
+            return False
+        content=f"<#{source.id}>이 업데이트 됐음ㅋ.."
+    local=broadcast and destination.id==source.id
+    if local:
+        _dirty(store,guild,source.id)
+    try:
+        await destination.send(content=("@everyone " if mention else "")+content,
+                               allowed_mentions=EVERYONE if mention else NONE,suppress_embeds=True)
+    except (discord.HTTPException,TimeoutError):
+        log.warning("Alert delivery uncertain for guild %s channel %s",guild,destination.id)
+    return local
+
+
 def _init(store):
     # Older releases know only the boards/snapshots tables. No incompatible rows
     # are placed in them; the archive and delivery ledger survive a rollback.
@@ -283,26 +312,19 @@ async def _alert(store,guild,channel,row,now,previous=None):
         if not start or row.get("date_only") or start < now:
             return False
         kind="scheduled"
-        content="@everyone 메이플 NOW 방송 일정이 공개되었습니다.\n**"+_date(row,now).replace("\n"," ")+"**"
+        content="메이플 NOW 방송 일정이 공개되었습니다.\n**"+_date(row,now).replace("\n"," ")+"**"
     elif status=="live":
         kind="live"
         link=(_url(row.get("youtube_url"),{"www.youtube.com","youtube.com","youtu.be","m.youtube.com"})
               or _url(row.get("url"),{"live.nexon.com","www.youtube.com","youtube.com","youtu.be","m.youtube.com"})
               or _url(row.get("nexon_url"),{"nexon.link"})
               or NEXON)
-        content=f"@everyone 메이플 NOW 방송이 시작되었습니다.\n[방송 시청하기]({link})"
+        content=f"메이플 NOW 방송이 시작되었습니다.\n[방송 시청하기]({link})"
     else:
         return False
     if not _claim_alert(store,guild,row,kind,previous):
         return False
-    _dirty(store,guild,channel.id)
-    try:
-        await channel.send(content=content,allowed_mentions=EVERYONE,suppress_embeds=True)
-    except (discord.HTTPException,TimeoutError):
-        # Delivery may have occurred despite a network failure. Never retry an
-        # uncertain mass mention; leave the ordinary current card available.
-        log.warning("Maple NOW @everyone delivery uncertain: %s",kind)
-    return True
+    return await send_alert(store,guild,channel,content,broadcast=True)
 
 
 def _retain_community(row,previous):
@@ -459,14 +481,7 @@ async def publish_now(store,guild,channel,payload,now,failed=False):
         if same and previous and not current and any(_same_event(r,previous) for r in history):
             change="방송이 종료됐어요."
     if change and not state[3]:
-        # Reserve before sending. A retry must only rebuild the latest card.
-        _dirty(store,guild,channel.id)
-        dirty=True
-        try:
-            await channel.send(content=f"@everyone 메이플 NOW {change}",
-                               allowed_mentions=EVERYONE,suppress_embeds=True)
-        except (discord.HTTPException,TimeoutError):
-            log.warning("Maple NOW change delivery uncertain")
+        dirty=await send_alert(store,guild,channel,f"메이플 NOW {change}",broadcast=True) or dirty
     view=now_layout(current,now,failed=failed,community_failed=bool((payload or {}).get("community_error")))
     if old is None or dirty:
         latest=await channel.send(view=view,allowed_mentions=NONE)
