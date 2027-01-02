@@ -4,7 +4,7 @@ import re
 import time
 from datetime import datetime
 import aiohttp
-from .core import (KST, INTERVALS, select_sunday, poster_urls, official_page, patch_groups,
+from .core import (KST, select_sunday, poster_urls, official_page, patch_groups,
                    patch_headings, event_status, sunday_links, sunday_article)
 
 MAPLESTATUS="https://maplestatus.info/api/games/maplestory/korea/worlds/servers"
@@ -76,7 +76,8 @@ class Sources:
     async def events(self,force=False):
         async with self.events_lock:
             now=datetime.now(KST)
-            if not force and self.events_cache and (now-self.events_cache[0]).total_seconds()<INTERVALS["event"]:
+            # Share only near-simultaneous Sunday and event polls.
+            if not force and self.events_cache and (now-self.events_cache[0]).total_seconds()<60:
                 return self.events_cache[1]
             rows=self.rows(await self.nexon("notice-event"),"event_notice")
             self.events_cache=(now,rows)
