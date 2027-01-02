@@ -27,7 +27,8 @@ class FallbackTests(unittest.IsolatedAsyncioTestCase):
         self.source.delay=300
         self.source.next_request=time.monotonic()+300
         rows=await self.source.fetch("maintenance")
-        self.session.get.assert_called_once_with(URL,allow_redirects=False)
+        self.session.get.assert_any_call(URL,allow_redirects=False)
+        self.assertEqual(self.session.get.call_args.kwargs,{"allow_redirects":False,"timeout":8})
         self.assertEqual(rows[0]["notice_id"],123)
         self.assertIn("11:30",rows[0]["title"])
         self.assertEqual(self.source.delay,300)
@@ -66,3 +67,10 @@ class FallbackTests(unittest.IsolatedAsyncioTestCase):
     def test_reject_unrelated_page(self):
         with self.assertRaises(ValueError):
             inspections(HTML.replace('/News/', 'https://example.org/News/'))
+
+    async def test_article_details(self):
+        response=self.session.get.return_value.__aenter__.return_value
+        response.text.side_effect=[HTML,'<div class="se-contents"><p>※ 일부 월드 제외</p><p>[작업 내역]</p><p>1) 서버 안정화</p><p>예정된 시간에 종료</p></div>']
+        self.source.nexon=AsyncMock(side_effect=TimeoutError)
+        rows=await self.source.fetch("maintenance")
+        self.assertEqual(rows[0]["_details"],{"work":"서버 안정화","notes":"일부 월드 제외"})

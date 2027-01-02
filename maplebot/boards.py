@@ -164,16 +164,13 @@ def maintenance_notice_url(row):
         pass
     return None
 
-def render_maintenance(e,payload,now):
-    e.title="서버 점검"
+MAINTENANCE_RANK={"공지 기준 점검 시간":0,"점검 예정":1}
+
+def ranked_maintenance(payload,now):
     rows=maintenance_rows(payload,now)
-    if not rows:
-        e.description="최근 점검 공지가 없어요."
-        e.card_html=cards.maintenance(None,None,None,None,now)
-        return [e]
     # Prefer active/upcoming notices, except where a newer terminal notice
     # explicitly matches the same schedule. Never match on an inferred date.
-    rank={"공지 기준 점검 시간":0,"점검 예정":1}
+    rank=MAINTENANCE_RANK
     terminal_dates={}
     for row,status,start,end in rows:
         posted=parse_time(row.get("date"))
@@ -187,6 +184,15 @@ def render_maintenance(e,payload,now):
     rows.sort(key=lambda item:(rank.get(item[1],2),
                                 (item[2]-now).total_seconds() if item[1]=="점검 예정" and item[2] else
                                 -(parse_time(item[0].get("date")) or now).timestamp()))
+    return rows
+
+def render_maintenance(e,payload,now):
+    e.title="서버 점검"
+    rows=ranked_maintenance(payload,now)
+    if not rows:
+        e.description="최근 점검 공지가 없어요."
+        e.card_html=cards.maintenance(None,None,None,None,now)
+        return [e]
     row,status,start,end=rows[0]
     e.card_html=cards.maintenance(row,status,start,end,now)
     status_colors={"점검 예정":0xEBC36E,"공지 기준 점검 시간":0xE5A568,"완료 공지":0x64CA9A}
@@ -214,7 +220,7 @@ def render_maintenance(e,payload,now):
         e.add_field(name="공식 공지",value=linked(row,"점검 공지 확인"),inline=False)
     else:
         e.add_field(name="공식 공지",value="[공식 공지 목록 보기](https://maplestory.nexon.com/News/Notice)",inline=False)
-    relevant=[x for x in rows[1:] if x[1] in rank]
+    relevant=[x for x in rows[1:] if x[1] in MAINTENANCE_RANK]
     if relevant:
         other=[f"{linked(x[0]) if maintenance_notice_url(x[0]) else safe_title(x[0])} · {x[1]}" for x in relevant[:4]]
         e.add_field(name="추가 점검 공지",value=bounded(other,"",950),inline=False)

@@ -191,12 +191,39 @@ class Sources:
                             row["date"]=old["date"]
             return rows
 
+    async def inspection_details(self,rows,force):
+        from .boards import ranked_maintenance, maintenance_notice_url
+        from .inspection import details
+        ranked=ranked_maintenance(rows,datetime.now(KST))
+        if not ranked: return
+        row=ranked[0][0]
+        url=maintenance_notice_url(row)
+        if not url: return
+        old=self.store.get_snapshot("maintenance") if self.store else None
+        previous=next((r for r in old[0] if r.get("url")==url and r.get("title")==row.get("title")),None) if old else None
+        if previous and previous.get("_details"):
+            row["_details"]=previous["_details"]
+            if not force and time.time()-previous.get("_read_at",0)<1800:
+                row["_read_at"]=previous["_read_at"]
+                return
+        try:
+            async with self.session.get(url,allow_redirects=False,timeout=8) as response:
+                if response.status!=200: return
+                data=details(await response.text())
+                if any(data.values()):
+                    row.update(_details=data,_read_at=time.time())
+        except (aiohttp.ClientError,ValueError,TimeoutError):
+            pass
+
     async def fetch(self,kind,force=False):
         if kind=="now":
             from .now_community import fetch_combined_now
             return await fetch_combined_now(self.session)
         if kind=="server": return await self.json(MAPLESTATUS)
-        if kind=="maintenance": return await self.maintenance()
+        if kind=="maintenance":
+            rows=await self.maintenance()
+            await self.inspection_details(rows,force)
+            return rows
         if kind=="update": return await self.updates()
         if kind=="event": return await self.events(force)
         if kind!="sunday": raise ValueError(kind)

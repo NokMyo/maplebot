@@ -81,18 +81,23 @@ def maintenance(row, state, start, end, now):
     heading = '<div class="subject">'+escape(name.strip() or title)+'</div>'
 
     def named(colors, label, detail, content=""):
-        return status(colors, label, detail, heading+content)
+        info=row.get("_details") or {}
+        extra="".join(f'<div class="brief"><b>{label}</b><div>{escape(info[key])}</div></div>'
+                      for key,label in [("work","점검 내용"),("notes","특이사항")] if info.get(key))
+        return status(colors, label, detail, heading+content+extra)
 
     timing = ""
     if start and end:
         stop = f"{end:%H:%M}" if start.date()==end.date() else f"{end:%m.%d %H:%M}"
-        timing = line(f"<b>{start:%H:%M}</b>", f"<b>{stop}</b>", f"<span>{date(start)}</span>")
+        caption="공지 기준" if state=="완료 공지" else date(start)
+        timing = (f'<div class="clock" aria-label="{start:%H:%M} – {stop}">'
+                  f'<b>{start:%H:%M}</b><span>{caption}</span><b>{stop}</b></div>')
     if state == "취소 공지":
         cancelled = line(date(start), f"<del>{start:%H:%M} – {stop}</del>") if timing else ""
         return named(GREY, "점검 취소", "공식 취소 공지 확인", cancelled)
     if state == "완료 공지":
         # A scheduled end is not proof of the actual completion time.
-        return named("#98e6af #15744e #38b481", "점검 완료", date(start) if start else "", (line("<span>공지 기준</span>", f"<span>{start:%H:%M} – {stop}</span>") if timing else "")+progress(100))
+        return named("#98e6af #15744e #38b481", "점검 완료", date(start) if start else "", timing+progress(100))
     if not timing:
         return named(GREY, "점검 안내", "시간 미확인")
     if now >= end:
@@ -107,7 +112,7 @@ def maintenance(row, state, start, end, now):
         change = line("<span>종료 예정 시각</span>",
                       f'<div class="change"><del>{old}</del><i></i><b>{stop}</b></div>')
         note = f'<div class="note">{date(start)} {start:%H:%M} 시작 · {remaining}</div>'
-        return named(RED, "점검 연장", duration(end-previous)+" 연장", change+bar+note)
+        return named(RED, "점검 연장", duration(end-previous)+" 연장", timing+bar+change+note)
     if "연장" in title or "긴급" in title:
         return named(RED, "점검 연장" if "연장" in title else "긴급 점검", remaining, timing+bar)
     if upcoming:
