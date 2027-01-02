@@ -274,12 +274,12 @@ class PollTests(unittest.IsolatedAsyncioTestCase):
         from maplebot.sources import Sources
         from unittest.mock import AsyncMock
         self.assertEqual([INTERVALS[k] for k in ("maintenance","sunday","event","update")],
-                         [300,1800,86400,172800])
+                         [300,600,86400,172800])
         source=Sources(None,"key",None)
         source.nexon=AsyncMock(return_value={"event_notice":[]})
         await source.events()
         await source.events()
         source.nexon.assert_awaited_once()
-        source.events_cache=(source.events_cache[0]-timedelta(minutes=30),[])
+        source.events_cache=(source.events_cache[0]-timedelta(minutes=10),[])
         await source.events()
         self.assertEqual(source.nexon.await_count,2)
