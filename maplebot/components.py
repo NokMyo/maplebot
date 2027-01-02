@@ -1,5 +1,4 @@
 """Native Discord Components V2 dashboards, using the same validated board data."""
-from itertools import zip_longest
 import re
 import discord
 from .boards import stamp
@@ -26,17 +25,7 @@ def warning(embed):
 def server_body(embed):
     fields=embed.fields
     if not fields: return []
-    children=[text(f"**{fields[0].name}**\n{fields[0].value}"),separator()]
-    columns=[f.value.split("\n\n") for f in fields[1:-1] if f.inline]
-    rows=[]
-    for pair in zip_longest(*columns):
-        for row in pair:
-            if row: rows.append(row.replace("\n"," · ",1))
-    for f in fields[1:-1]:
-        if not f.inline: rows.append(f"**{f.name}**\n{f.value}")
-    if rows: children.append(text("\n".join(rows)))
-    children.extend([separator(),text("-# "+fields[-1].value.replace("\n","\n-# "))])
-    return children
+    return [text(f"**{fields[0].name}**\n{fields[0].value}")]
 
 def event_body(description):
     sections=re.split(r"\n\n(?=\*\*(?:곧 종료|진행 중|진행 예정)\*\*\n)",description)
