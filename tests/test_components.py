@@ -73,14 +73,15 @@ class ComponentTests(unittest.TestCase):
         self.assertEqual([x["items"][0]["media"]["url"] for x in p if x["type"]==12],[url])
         self.assertEqual(len([x for x in p if x["type"]==2]),1)
 
-    def test_server_order_and_legend(self):
+    def test_server_login_only(self):
         payload=[{"info":{"_id":name,"name":name},"data":[probe("channel-1","Channel 1")]} for name in ["스카니아","제니스","루나"]]
+        payload.append({"info":{"_id":"login"},"data":[probe("login-1","Login")]})
         _,p=parts("server",payload)
         t=texts(p)
-        self.assertLess(t.index("스카니아"),t.index("제니스"))
-        self.assertLess(t.index("제니스"),t.index("루나"))
-        self.assertIn("로그인 서버",t); self.assertIn("137 ms",t)
-        self.assertIn("수집된 채널 기준",t); self.assertNotIn("비공식",t)
+        for name in ("스카니아","제니스","루나"):
+            self.assertNotIn(name,t)
+        self.assertIn("로그인 서버",t)
+        self.assertIn("137 ms",t)
     def test_events_and_maintenance_separators(self):
         _,p=parts("event",[event("종료 임박",-1,2,1),event("다음 이벤트",2,30,2)])
         self.assertIn("##",texts(p)); self.assertIn("곧 종료",texts(p)); self.assertIn("진행 예정",texts(p))
