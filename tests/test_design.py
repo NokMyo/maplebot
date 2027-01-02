@@ -29,15 +29,8 @@ class DesignTests(unittest.TestCase):
         self.assertFalse(fields[0]["inline"])
         self.assertIn("🟢 정상",fields[0]["value"])
         self.assertIn("12 ms",fields[0]["value"])
-        self.assertTrue(fields[1]["inline"] and fields[2]["inline"])
-        self.assertIn("**스카니아**\n⚪ 미확인",fields[1]["value"])
-        self.assertIn("**루나**\n🟢",fields[1]["value"])
-        self.assertNotIn("123",fields[1]["value"])
-        self.assertIn("**제니스**\n🟢",fields[2]["value"])
-        self.assertIn("137 ms",fields[2]["value"])
-        self.assertFalse(fields[-1]["inline"])
-        self.assertIn("🟢 정상",fields[-1]["value"])
-        self.assertIn("수집된 채널 기준",fields[-1]["value"])
+        self.assertEqual(len(fields),1)
+        self.assertNotIn("스카니아",str(e))
         self.assertNotIn("footer",e)
         self.assertEqual(e["color"],0x63C9A0)
         self.assertIn("maplestatus.info",e["url"])
@@ -49,9 +42,9 @@ class DesignTests(unittest.TestCase):
         payload=[{"info":{"_id":"example","name":"World"},"data":[probe("channel-1","Channel 1",age=600)]}]
         e=render("server",payload,NOW,NOW)[0].to_dict()
         self.assertIn("미확인",e["fields"][0]["value"])
-        field=next(f["value"] for f in e["fields"] if "World" in f["value"])
-        self.assertIn("⚪",field)
-        self.assertNotIn("137",field)
+        self.assertNotIn("World",str(e))
+        payload[0]={"info":{"_id":"login"},"data":[probe("login-1","Login",age=600)]}
+        self.assertIn("미확인",render("server",payload,NOW,NOW)[0].fields[0].value)
 
     def test_server_long_list_stays_within_discord_limits(self):
         payload=[{"info":{"_id":str(i),"name":f"World{i}"+"A"*80},"data":[probe("channel-1","Channel 1")]} for i in range(100)]
@@ -59,7 +52,7 @@ class DesignTests(unittest.TestCase):
         self.assertLessEqual(len(embed),6000)
         self.assertLessEqual(len(embed.fields),25)
         self.assertTrue(all(len(field.value)<=1024 for field in embed.fields))
-        self.assertIn("외", " ".join(field.value for field in embed.fields))
+        self.assertEqual(len(embed.fields),1)
 
     def test_event_sections_and_deadline_order(self):
         payload=[event("later",-2,30,1),event("soon two",-1,9,2),event("future",2,5,3),
@@ -274,3 +267,19 @@ class SundaySourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(embed.image.url,"https://lwi.nexon.com/maplestory/2026/next.png")
 
 if __name__=="__main__":unittest.main()
+
+class PollTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sunday_rechecks_shared_list(self):
+        from maplebot.core import INTERVALS
+        from maplebot.sources import Sources
+        from unittest.mock import AsyncMock
+        self.assertEqual([INTERVALS[k] for k in ("maintenance","sunday","event","update")],
+                         [300,1800,86400,172800])
+        source=Sources(None,"key",None)
+        source.nexon=AsyncMock(return_value={"event_notice":[]})
+        await source.events()
+        await source.events()
+        source.nexon.assert_awaited_once()
+        source.events_cache=(source.events_cache[0]-timedelta(minutes=30),[])
+        await source.events()
+        self.assertEqual(source.nexon.await_count,2)
