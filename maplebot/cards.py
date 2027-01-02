@@ -1,5 +1,7 @@
 """Local HTML cards. Only generated labels and parsed dates enter the renderer."""
 import asyncio
+import re
+from html import escape
 import hashlib
 import io
 import logging
@@ -71,20 +73,30 @@ def maintenance(row, state, start, end, now):
     if not row:
         return status(GREY, "점검 공지 없음", "", "최근 점검 공지가 없어요.")
     title = row.get("title","")
+    # Keep the subject, omitting status, date and time already shown on the card.
+    name = re.sub(r"^(?:(?:\((?:추가|수정)\)|\[(?:점검|패치)?\s*(?:완료|연장|취소|예정)\])\s*)+", "", title.strip())
+    name = re.sub(r"^\d{1,2}[/.]\d{1,2}\s*(?:\([월화수목금토일]\))?\s*", "", name)
+    if start and end:
+        name = re.sub(r"\s*\([^()]*\d[:：]\d{2}[^()]*\)\s*$", "", name)
+    heading = '<div class="subject">'+escape(name.strip() or title)+'</div>'
+
+    def named(colors, label, detail, content=""):
+        return status(colors, label, detail, heading+content)
+
     timing = ""
     if start and end:
         stop = f"{end:%H:%M}" if start.date()==end.date() else f"{end:%m.%d %H:%M}"
         timing = line(f"<b>{start:%H:%M}</b>", f"<b>{stop}</b>", f"<span>{date(start)}</span>")
     if state == "취소 공지":
         cancelled = line(date(start), f"<del>{start:%H:%M} – {stop}</del>") if timing else ""
-        return status(GREY, "점검 취소", "공식 취소 공지 확인", cancelled)
+        return named(GREY, "점검 취소", "공식 취소 공지 확인", cancelled)
     if state == "완료 공지":
         # A scheduled end is not proof of the actual completion time.
-        return status("#98e6af #15744e #38b481", "점검 완료", date(start) if start else "", progress(100))
+        return named("#98e6af #15744e #38b481", "점검 완료", date(start) if start else "", (line("<span>공지 기준</span>", f"<span>{start:%H:%M} – {stop}</span>") if timing else "")+progress(100))
     if not timing:
-        return ""
+        return named(GREY, "점검 안내", "시간 미확인")
     if now >= end:
-        return status("#ddd1ff #64419f #906bc8", "종료 확인 중", "공식 완료 공지 대기",
+        return named("#ddd1ff #64419f #906bc8", "종료 확인 중", "공식 완료 공지 대기",
                       timing+'<div class="note">아직 완료 공지 안뜸 ㅋ</div>')
     upcoming = now < start
     remaining = duration((start if upcoming else end)-now)+(" 후 시작" if upcoming else " 후 종료 예정")
@@ -95,13 +107,13 @@ def maintenance(row, state, start, end, now):
         change = line("<span>종료 예정 시각</span>",
                       f'<div class="change"><del>{old}</del><i></i><b>{stop}</b></div>')
         note = f'<div class="note">{date(start)} {start:%H:%M} 시작 · {remaining}</div>'
-        return status(RED, "점검 연장", duration(end-previous)+" 연장", change+bar+note)
+        return named(RED, "점검 연장", duration(end-previous)+" 연장", change+bar+note)
     if "연장" in title or "긴급" in title:
-        return status(RED, "점검 연장" if "연장" in title else "긴급 점검", remaining, timing+bar)
+        return named(RED, "점검 연장" if "연장" in title else "긴급 점검", remaining, timing+bar)
     if upcoming:
-        return status("#ffda86 #945400 #dfa000", "점검 예정", remaining,
+        return named("#ffda86 #945400 #dfa000", "점검 예정", remaining,
                       timing+line("<span>시작 예정</span>", "<span>종료 예정</span>"))
-    return status("#ffc198 #a13e0b #ef802b", "점검 진행 중", remaining, timing+bar)
+    return named("#ffc198 #a13e0b #ef802b", "점검 진행 중", remaining, timing+bar)
 
 
 def login(label, latency):
@@ -157,11 +169,10 @@ async def publish(kind, target, edit, embed, native, mentions):
                     return target
             data = await asyncio.wait_for(asyncio.to_thread(png,kind,body),22)
             name += ".jpg" if data.startswith(b"\xff\xd8") else ".png"
-            alt = None if kind in {"server","sunday"} else " ".join((embed.description or "").split())[:950]
-            file = discord.File(io.BytesIO(data),filename=name,description=alt)
+            file = discord.File(io.BytesIO(data),filename=name)
             ui = discord.ui
             view = ui.LayoutView(timeout=None)
-            view.add_item(ui.MediaGallery(discord.MediaGalleryItem("attachment://"+name,description=alt)))
+            view.add_item(ui.MediaGallery(discord.MediaGalleryItem("attachment://"+name)))
             if weekly and embed.image.url:
                 view.add_item(ui.MediaGallery(discord.MediaGalleryItem(embed.image.url)))
             if kind=="server":
