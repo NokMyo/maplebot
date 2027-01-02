@@ -11,6 +11,7 @@ from discord import app_commands
 from discord.ext import tasks
 from .core import TITLES, INTERVALS, KST, Store
 from .boards import render
+from . import cards
 from .components import build_layout, retired_layout
 from .sources import Sources, SourceError
 from .now_board import publish_now, now_configs, now_config, remove_now, pause_now, now_layout, alert_settings, send_alert
@@ -36,7 +37,7 @@ async def retire_message(message,delete=False):
         except discord.HTTPException:
             log.warning("Could not delete superseded board %s",message.id)
     if message.flags.components_v2:
-        await message.edit(view=retired_layout(),allowed_mentions=MENTIONS)
+        await message.edit(view=retired_layout(),attachments=[],allowed_mentions=MENTIONS)
     else:
         await message.edit(content="자동 갱신이 중지된 상황판입니다.",embeds=[],allowed_mentions=MENTIONS)
 
@@ -47,11 +48,15 @@ async def publish_board(store,guild,kind,channel,embeds,*,components=True):
     if old and old[2]==channel.id:
         try: message=await channel.fetch_message(old[3])
         except discord.NotFound: pass
-    payload={"view":build_layout(kind,embeds)} if components else {"embeds":embeds}
+    async def publish(target,edit=False):
+        if components:
+            return await cards.deliver(target,kind,build_layout(kind,embeds),edit=edit,allowed_mentions=MENTIONS)
+        method=target.edit if edit else target.send
+        return await method(embeds=embeds,allowed_mentions=MENTIONS)
     replacing=message is not None and message.flags.components_v2!=components
     if replacing:
         previous=message
-        message=await channel.send(**payload,allowed_mentions=MENTIONS)
+        message=await publish(channel)
         # Keep the previous board authoritative until replacement is pinned and committed.
         was_pinned=previous.pinned
         try:
@@ -76,10 +81,10 @@ async def publish_board(store,guild,kind,channel,embeds,*,components=True):
         except discord.HTTPException: log.warning("Could not retire superseded board %s",previous.id)
         return message
     if message is None:
-        message=await channel.send(**payload,allowed_mentions=MENTIONS)
+        message=await publish(channel)
         store.put_board(guild,kind,channel.id,message.id)
     else:
-        await message.edit(**payload,allowed_mentions=MENTIONS)
+        await publish(message,edit=True)
     if not message.pinned:
         try: await message.pin(reason="도빵선생 디스코드 앱 고정 상황판")
         except discord.Forbidden: log.warning("Cannot pin board %s",message.id)
@@ -541,6 +546,7 @@ def main():
     if not token: raise SystemExit("DISCORD_TOKEN 환경변수를 설정해 주세요.")
     path=Path(os.environ.get("MAPLEBOT_DB","data/maplebot.db"))
     path.parent.mkdir(parents=True,exist_ok=True)
+    cards.configure()
     MapleBot(os.environ.get("NEXON_API_KEY"),path).run(token)
 
 if __name__=="__main__": main()
