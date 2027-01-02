@@ -57,35 +57,20 @@ def render_server(e,payload,now):
     worlds=summarize_worlds(payload,now)
     e.title="메이플스토리 서버 상태"
     e.url="https://maplestatus.info/ko/maplestory/korea"
-    # Inline columns are rendered by Discord; use full-width fields above and below.
     login_value="⚪ 미확인"
-    columns=[[],[]]
-    world_count=0
     for w in worlds:
-        login=w["id"]=="login"
-        counts=w["login_counts"] if login else w["channel_counts"]
-        latency=w["login_latency"] if login else w["channel_latency"]
+        if w["id"]!="login": continue
+        counts=w["login_counts"]
+        latency=w["login_latency"]
         total=sum(counts.values())
         if counts["down"]: icon,label="🔴","장애"
         elif counts["slow"]: icon,label="🟡","지연"
         elif not total or counts["unknown"]: icon,label="⚪","미확인"; latency=None
         else: icon,label="🟢","정상"
         measurement=f"`{latency} ms`" if latency is not None else ""
-        if login:
-            login_value=f"{icon} {label}"+(f" · {measurement}" if measurement else "")
-        else:
-            name=safe_text(w["name"],60)
-            value=f"{icon} {measurement or label}"
-            columns[world_count%2].append(f"**{name}**\n{value}")
-            world_count+=1
+        login_value=f"{icon} {label}"+(f" · {measurement}" if measurement else "")
+        break
     e.add_field(name="로그인 서버",value=login_value,inline=False)
-    for column in columns:
-        if column:
-            e.add_field(name="\u200b",value=bounded(column,"",1024,separator="\n\n",
-                        overflow="개 월드 (제목 링크 참조)"),inline=True)
-    if not world_count:
-        e.add_field(name="월드",value="조회 가능한 월드가 없습니다.",inline=False)
-    e.add_field(name="\u200b",value="🟢 정상　🟡 지연　🔴 장애　⚪ 미확인\n수집된 채널 기준 · 5분 초과 데이터 미확인",inline=False)
     return [e]
 
 def sunday_age(start,now):
