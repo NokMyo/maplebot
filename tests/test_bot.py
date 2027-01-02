@@ -377,8 +377,23 @@ class ApiDiagnostics(unittest.IsolatedAsyncioTestCase):
         source=Sources(session,"secret",None)
         with self.assertRaisesRegex(SourceError,"^Nexon HTTP 429 OPENAPI0007$"):
             await source.nexon("notice")
+        with self.assertRaisesRegex(SourceError,"재시도 대기"):
+            await source.nexon("notice-event")
+        session.get.assert_called_once()
+        source.next_request=0
         response.json.side_effect=ValueError("secret")
         with self.assertRaisesRegex(SourceError,"^Nexon HTTP 429$"):
             await source.nexon("notice")
         with self.assertRaisesRegex(SourceError,"NEXON_API_KEY 미설정"):
             await Sources(session,None,None).nexon("notice")
+
+    async def test_daily_budget(self):
+        from maplebot.sources import Sources, SourceError
+        with Store(":memory:") as store:
+            source=Sources(None,"test",store)
+            for _ in range(950):
+                source.reserve_request()
+            with self.assertRaises(SourceError):
+                Sources(None,"test",store).reserve_request()
+            store.db.execute("UPDATE nexon_requests SET at=0")
+            source.reserve_request()
