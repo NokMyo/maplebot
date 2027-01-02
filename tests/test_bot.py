@@ -364,3 +364,21 @@ class AlertRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.dest.send.assert_awaited_once()
         self.assertEqual(self.dest.send.await_args.kwargs["content"],"@everyone <#2> 채널이 업데이트 됏음ㅋ..")
         self.assertEqual(ch.sends,1)
+
+
+class ApiDiagnostics(unittest.IsolatedAsyncioTestCase):
+    async def test_nexon_status_without_secrets(self):
+        from unittest.mock import MagicMock, AsyncMock
+        from maplebot.sources import Sources, SourceError
+        session=MagicMock()
+        response=session.get.return_value.__aenter__.return_value
+        response.status=429
+        response.json=AsyncMock(return_value={"error":{"name":"OPENAPI0007","message":"secret"}})
+        source=Sources(session,"secret",None)
+        with self.assertRaisesRegex(SourceError,"^Nexon HTTP 429 OPENAPI0007$"):
+            await source.nexon("notice")
+        response.json.side_effect=ValueError("secret")
+        with self.assertRaisesRegex(SourceError,"^Nexon HTTP 429$"):
+            await source.nexon("notice")
+        with self.assertRaisesRegex(SourceError,"NEXON_API_KEY 미설정"):
+            await Sources(session,None,None).nexon("notice")
