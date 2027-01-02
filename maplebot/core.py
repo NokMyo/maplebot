@@ -10,7 +10,7 @@ from urllib.parse import urljoin, urlsplit
 KST = timezone(timedelta(hours=9))
 TITLES = {"server":"서버 상태", "sunday":"썬데이 메이플", "maintenance":"점검 상태",
           "update":"업데이트", "event":"이벤트"}
-INTERVALS = {"server":60,"sunday":1800,"maintenance":300,"update":172800,"event":86400}
+INTERVALS = {"server":60,"sunday":600,"maintenance":300,"update":172800,"event":86400}
 
 def parse_time(value):
     if not isinstance(value, str): return None
