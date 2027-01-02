@@ -62,19 +62,21 @@ def render_server(e,payload,now):
     worlds=summarize_worlds(payload,now)
     e.title="메이플스토리 서버 상태"
     e.url="https://maplestatus.info/ko/maplestory/korea"
+    label,latency="미확인",None
     login_value="⚪ 미확인"
     for w in worlds:
         if w["id"]!="login": continue
         counts=w["login_counts"]
         latency=w["login_latency"]
         total=sum(counts.values())
-        if counts["down"]: icon,label="🔴","장애"
-        elif counts["slow"]: icon,label="🟡","지연"
+        if counts["down"]: icon,label="🔴","접속 불가"
+        elif counts["slow"]: icon,label="🟡","혼잡"
         elif not total or counts["unknown"]: icon,label="⚪","미확인"; latency=None
         else: icon,label="🟢","정상"
         measurement=f"`{latency} ms`" if latency is not None else ""
         login_value=f"{icon} {label}"+(f" · {measurement}" if measurement else "")
         break
+    e.card_html=cards.login(label,latency)
     e.add_field(name="로그인 서버",value=login_value,inline=False)
     return [e]
 

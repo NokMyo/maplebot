@@ -46,24 +46,25 @@ class CardTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("1월 3일 (일)",e.card_html)
         target=AsyncMock()
         target.attachments=[]
-        with patch.object(cards,"poster",return_value="data:image/png;base64,AAAA"), patch.object(cards,"png",return_value=b"png") as png,patch.object(cards,"retry_at",0):
+        with patch.object(cards,"png",return_value=b"png") as png,patch.object(cards,"retry_at",0):
             await cards.publish("sunday",target,True,e,build_layout("sunday",[e]),None)
         kwargs=target.edit.call_args.kwargs
         self.assertEqual(len(kwargs["attachments"]),1)
         components=kwargs["view"].to_components()
-        self.assertEqual(len(components),2)
+        self.assertEqual(len(components),3)
+        self.assertEqual(components[1]["items"][0]["media"]["url"],url)
         self.assertIsNone(kwargs["attachments"][0].description)
         self.assertFalse(components[0]["items"][0].get("description"))
-        self.assertIn("data:image/png",png.call_args.args[1])
+        self.assertNotIn("<img",png.call_args.args[1])
         self.assertEqual(components[-1]["type"],1)
 
-    async def test_failed_download_keeps_old_card(self):
+    async def test_failed_render_keeps_old_card(self):
         from types import SimpleNamespace
         row={"date_event_start":NOW.isoformat()}
         e=render("sunday",{"event":row,"images":["https://lwi.nexon.com/new.png"]},NOW,NOW)[0]
         target=AsyncMock()
         target.attachments=[SimpleNamespace(filename="sunday-old.png")]
-        with patch.object(cards,"poster",side_effect=TimeoutError):
+        with patch.object(cards,"png",side_effect=TimeoutError):
             with self.assertRaisesRegex(RuntimeError,"preserving"):
                 await cards.publish("sunday",target,True,e,build_layout("sunday",[e]),None)
         target.edit.assert_not_awaited()

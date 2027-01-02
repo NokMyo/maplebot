@@ -13,6 +13,10 @@ class SourceError(RuntimeError):
     """Safe diagnostic, never include request headers, URLs or raw bodies."""
 
 
+class RateLimited(SourceError):
+    """Nexon returned 429 or its shared cooldown is still active."""
+
+
 class Sources:
     def __init__(self,session,key,store):
         self.session=session; self.key=key; self.store=store
@@ -39,7 +43,7 @@ class Sources:
         async with self.api_lock:
             wait=self.next_request-time.monotonic()
             if wait>0 and self.delay:
-                raise SourceError(f"Nexon 429 재시도 대기 {int(wait)+1}초")
+                raise RateLimited(f"Nexon 429 재시도 대기 {int(wait)+1}초")
             if wait>0:
                 await asyncio.sleep(wait)
             self.reserve_request()
@@ -68,6 +72,8 @@ class Sources:
                             detail+=" "+code
                     except (aiohttp.ClientError,TimeoutError,ValueError,KeyError,TypeError,AttributeError):
                         pass
+                if r.status==429 and url.startswith(NEXON+"/"):
+                    raise RateLimited(detail)
                 raise SourceError(detail)
             return await r.json(content_type=None)
     async def nexon(self,path):

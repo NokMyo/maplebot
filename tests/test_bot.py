@@ -397,3 +397,67 @@ class ApiDiagnostics(unittest.IsolatedAsyncioTestCase):
                 Sources(None,"test",store).reserve_request()
             store.db.execute("UPDATE nexon_requests SET at=0")
             source.reserve_request()
+
+class RefreshDiagnostics(unittest.IsolatedAsyncioTestCase):
+    async def test_refresh_errors_show_safe_cause_then_clear(self):
+        from unittest.mock import AsyncMock,patch
+        from maplebot.sources import SourceError
+        bot=MapleBot("key",":memory:")
+        try:
+            bot.sources=AsyncMock()
+            bot.sources.fetch.side_effect=[SourceError("Nexon HTTP 429 OPENAPI00007"),ValueError("private"),[]]
+            bot.channel_for=AsyncMock(return_value=SimpleNamespace(guild=SimpleNamespace(id=1)))
+            rows=[(1,"event",2,3)]
+            with patch("maplebot.bot.publish_board"),patch("maplebot.bot.board_alert"):
+                self.assertEqual(await bot.refresh_boards(rows,True),["이벤트 (Nexon HTTP 429 OPENAPI00007)"])
+                self.assertEqual(await bot.refresh_boards(rows,True),["이벤트 (ValueError)"])
+                self.assertEqual(await bot.refresh_boards(rows,True),[])
+        finally:
+            await bot.close()
+
+    async def test_rate_limit_retries_after_shared_cooldown(self):
+        import time
+        from unittest.mock import AsyncMock
+        from maplebot.sources import RateLimited
+        bot=MapleBot("key",":memory:")
+        try:
+            bot.sources=AsyncMock()
+            bot.sources.delay=300
+            bot.sources.next_request=time.monotonic()+300
+            bot.sources.fetch.side_effect=[RateLimited("Nexon HTTP 429"),[]]
+            await bot.snapshot("event",True)
+            await bot.snapshot("event")
+            self.assertEqual(bot.sources.fetch.await_count,1)
+            bot.sources.next_request=0
+            await bot.snapshot("event")
+            await bot.snapshot("event")
+            self.assertEqual(bot.sources.fetch.await_count,2)
+            self.assertFalse(bot.failed["event"])
+        finally: await bot.close()
+
+    async def test_server_refresh_during_nexon_cooldown(self):
+        from unittest.mock import AsyncMock,patch
+        import time
+        from maplebot.sources import Sources,MAPLESTATUS
+        bot=MapleBot("key",":memory:")
+        try:
+            channel=Channel()
+            for kind in ("event","server"):
+                m=await channel.send(view=None)
+                bot.store.put_board(1,kind,2,m.id)
+            bot.channel_for=AsyncMock(return_value=channel)
+            bot.sources=Sources(None,"key",bot.store)
+            bot.sources.delay=300
+            bot.sources.next_request=time.monotonic()+300
+            bot.sources._json=AsyncMock(return_value=[{"info":{"_id":"login"},"data":[
+                {"name":"Login","status":1,"last_updated":datetime.now(KST).isoformat(),
+                 "latency":{"now":{"rating":"normal","value":135}}}]}])
+            with patch("maplebot.cards.png",return_value=b"png") as png:
+                errors=await bot.refresh_boards(bot.store.boards(),force=True)
+                self.assertEqual(len(errors),1)
+                self.assertIn("넥슨 호출량 초과",errors[0])
+                bot.sources._json.assert_awaited_once_with(MAPLESTATUS,None,None)
+                self.assertEqual(channel.messages[2].edits,1)
+                self.assertIn("135",png.call_args.args[1])
+                self.assertIn("attachment://server.png",layout_text(channel.messages[2]))
+        finally: await bot.close()

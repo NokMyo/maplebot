@@ -1,8 +1,6 @@
 """Local HTML cards. Only generated labels and parsed dates enter the renderer."""
 import asyncio
-import base64
 import hashlib
-import aiohttp
 import io
 import logging
 import os
@@ -106,39 +104,21 @@ def maintenance(row, state, start, end, now):
     return status("#ffc198 #a13e0b #ef802b", "점검 진행 중", remaining, timing+bar)
 
 
-# Keep just one source image in memory. No API headers, cookies or redirects.
-_last_poster = None
-
-async def poster(url):
-    global _last_poster
-    from .boards import sunday_poster_url
-    if not sunday_poster_url(url):
-        raise ValueError("invalid poster")
-    if _last_poster and _last_poster[0]==url and time.monotonic()<_last_poster[1]:
-        return _last_poster[2]
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
-        async with session.get(url,allow_redirects=False) as response:
-            if response.status!=200:
-                raise ValueError("poster unavailable")
-            data=bytearray()
-            async for piece in response.content.iter_chunked(65536):
-                data.extend(piece)
-                if len(data)>16*1024*1024:
-                    raise ValueError("poster too large")
-    mime=next((fmt for magic,fmt in [(b"\x89PNG","png"),(b"\xff\xd8","jpeg"),(b"GIF8","gif"),(b"RIFF","webp")]
-               if data.startswith(magic)),None)
-    if not mime:
-        raise ValueError("invalid poster format")
-    src="data:image/"+mime+";base64,"+base64.b64encode(data).decode("ascii")
-    _last_poster=(url,time.monotonic()+600,src)
-    return src
+def login(label, latency):
+    ink,bg={
+        "정상":("#15744e","#98e6af"),"혼잡":("#995400","#ffda86"),
+        "접속 불가":("#b33726","#ffb3a1"),"미확인":("#575967","#d1d5de")
+    }[label]
+    value=f"<b>{latency}</b> ms" if latency is not None else "<b>—</b>"
+    return (f'<section style="--ink:{ink};--light:{bg}"><strong>{label}</strong>'
+            f'<aside><span>응답 속도</span>{value}</aside></section>')
 
 
 @lru_cache(maxsize=3)
 def png(kind, body):
     from playwright.sync_api import sync_playwright
     source = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
-    source = source.replace("{{title}}", "서버 점검" if kind=="maintenance" else "썬데이 메이플")
+    source = source.replace("{{title}}", {"server":"로그인 서버","maintenance":"서버 점검","sunday":"썬데이 메이플"}[kind])
     with sync_playwright() as api:
         browser = api.chromium.launch(executable_path=os.getenv("MAPLEBOT_CHROMIUM") or
                                       shutil.which("chromium") or shutil.which("google-chrome"), timeout=10000)
@@ -172,18 +152,20 @@ async def publish(kind, target, edit, embed, native, mentions):
             name=kind
             if weekly and embed.image.url:
                 key=repr((body,embed.image.url,embed.url)).encode()
-                name="sunday-"+hashlib.sha256(key).hexdigest()[:20]
+                name="sunday-split-"+hashlib.sha256(key).hexdigest()[:20]
                 if previous and previous.filename.rsplit(".",1)[0]==name:
                     return target
-                src=await poster(embed.image.url)
-                body+=f'<img class="poster" src="{src}">'
             data = await asyncio.wait_for(asyncio.to_thread(png,kind,body),22)
             name += ".jpg" if data.startswith(b"\xff\xd8") else ".png"
-            alt = None if weekly else " ".join((embed.description or "").split())[:950]
+            alt = None if kind in {"server","sunday"} else " ".join((embed.description or "").split())[:950]
             file = discord.File(io.BytesIO(data),filename=name,description=alt)
             ui = discord.ui
             view = ui.LayoutView(timeout=None)
             view.add_item(ui.MediaGallery(discord.MediaGalleryItem("attachment://"+name,description=alt)))
+            if weekly and embed.image.url:
+                view.add_item(ui.MediaGallery(discord.MediaGalleryItem(embed.image.url)))
+            if kind=="server":
+                view.add_item(ui.ActionRow(ui.Button(label="MapleStatus",url=embed.url)))
             for field in embed.fields:
                 if field.name == "추가 점검 공지":
                     view.add_item(ui.TextDisplay("**추가 점검 공지**\n"+field.value))

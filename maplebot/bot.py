@@ -14,7 +14,7 @@ from .boards import render
 from .core import remember_extensions
 from .cards import publish as publish_card
 from .components import build_layout, retired_layout
-from .sources import Sources, SourceError
+from .sources import Sources, SourceError, RateLimited
 from .now_board import publish_now, now_configs, now_config, remove_now, pause_now, now_layout, alert_settings, send_alert
 from .update_control import (Control, GitRelease, UpdateError, is_owner, rollback_target,
                              read_json, write_json)
@@ -51,7 +51,7 @@ async def publish_board(store,guild,kind,channel,embeds,*,components=True):
         except discord.NotFound: pass
     payload={"view":build_layout(kind,embeds)} if components else {"embeds":embeds}
     async def deliver(target,edit=False):
-        if components and kind in {"sunday","maintenance"}:
+        if components and kind in {"server","sunday","maintenance"}:
             return await publish_card(kind,target,edit,embeds[0],payload["view"],MENTIONS)
         method=target.edit if edit else target.send
         return await method(**payload,allowed_mentions=MENTIONS)
@@ -128,6 +128,8 @@ class MapleBot(discord.Client):
         self.lock=asyncio.Lock()
         self.last_attempt={}
         self.failed={}
+        self.refresh_errors={}
+        self.rate_limited=set()
         update_root=os.environ.get("MAPLEBOT_UPDATE_ROOT")
         self.boot_id=os.environ.get("MAPLEBOT_BOOT_ID")
         self.release_sha=os.environ.get("MAPLEBOT_RELEASE_SHA")
@@ -157,7 +159,11 @@ class MapleBot(discord.Client):
     async def snapshot(self,kind,force=False):
         now=datetime.now(KST)
         last=self.last_attempt.get(kind)
-        if force or not last or (now-last).total_seconds()>=INTERVALS[kind]:
+        due=not last or (now-last).total_seconds()>=INTERVALS[kind]
+        if kind in self.rate_limited:
+            due=time.monotonic()>=self.sources.next_request or not self.sources.delay
+        if force or due:
+            self.rate_limited.discard(kind)
             self.last_attempt[kind]=now
             try:
                 payload=await self.sources.fetch(kind,force=force)
@@ -169,8 +175,13 @@ class MapleBot(discord.Client):
                 build_layout(kind,render(kind,payload,now,now,failed=True))
                 self.store.put_snapshot(kind,payload,now)
                 self.failed[kind]=False
+                self.refresh_errors.pop(kind,None)
             except Exception as exc:
+                if isinstance(exc,RateLimited):
+                    self.rate_limited.add(kind)
                 self.failed[kind]=True
+                # Only SourceError carries sanitized, public diagnostics.
+                self.refresh_errors[kind]=str(exc) if isinstance(exc,SourceError) else type(exc).__name__
                 log.warning("%s refresh failed: %s",kind,exc if isinstance(exc,SourceError) else type(exc).__name__)
         saved=self.store.get_snapshot(kind)
         return render(kind,saved[0] if saved else None,saved[1] if saved else None,
@@ -214,7 +225,7 @@ class MapleBot(discord.Client):
 
     async def refresh_boards(self,rows,force=False):
         problems=[]
-        for kind in dict.fromkeys(r[1] for r in rows):
+        for kind in sorted(dict.fromkeys(r[1] for r in rows),key=lambda k:k!="server"):
             embeds=await self.snapshot(kind,force)
             for guild,k,channel_id,_ in rows:
                 if k!=kind: continue
@@ -226,8 +237,14 @@ class MapleBot(discord.Client):
                         await board_alert(self.store,guild,k,channel,message,embeds)
                 except Exception as exc:
                     log.warning("Board %s/%s: %s",guild,k,type(exc).__name__)
-                    problems.append(TITLES[k])
-            if self.failed.get(kind): problems.append(TITLES[kind])
+                    reason="Discord 권한 부족" if isinstance(exc,discord.Forbidden) else type(exc).__name__
+                    problems.append(f"{TITLES[k]} (게시 실패 · {reason})")
+            if self.failed.get(kind):
+                reason=self.refresh_errors.get(kind,"조회 실패")
+                if kind in self.rate_limited:
+                    wait=max(0,int(self.sources.next_request-time.monotonic())+1)
+                    reason=f"넥슨 호출량 초과 · {wait}초 후부터 자동 재시도"
+                problems.append(f"{TITLES[kind]} ({reason})")
         return sorted(set(problems))
     @tasks.loop(seconds=60)
     async def refresh_loop(self):
@@ -488,8 +505,16 @@ class MapleBot(discord.Client):
             async with self.lock:
                 rows=[r for r in self.store.boards() if r[0]==interaction.guild_id]
                 errors=await self.refresh_boards(rows,force=True)
+                server_result=""
+                if any(r[1]=="server" for r in rows) and not any(err.startswith(TITLES["server"]) for err in errors):
+                    saved=self.store.get_snapshot("server")
+                    if saved:
+                        payload,checked=saved
+                        field=render("server",payload,checked,checked)[0].fields[0]
+                        server_result=f"로그인 서버 조회 완료 · {checked.astimezone(KST):%H:%M:%S} KST · {field.value}"
                 errors.extend(await self.refresh_now(interaction.guild_id,force=True))
-            msg=("갱신 실패 또는 이전 데이터 표시: "+", ".join(errors)) if errors else ("갱신 완료" if rows or now_config(self.store,interaction.guild_id) else "설치된 상황판이 없습니다.")
+            msg=("갱신 실패 또는 이전 데이터 표시\n• "+"\n• ".join(errors)) if errors else ("갱신 완료" if rows or now_config(self.store,interaction.guild_id) else "설치된 상황판이 없습니다.")
+            if server_result: msg=server_result+("\n"+msg if errors else "\n전체 갱신 완료")
             await interaction.followup.send(msg,ephemeral=True)
         @self.tree.command(name="설정",description="상황판을 확인하고 서버 전체의 변경 알림을 설정합니다.")
         @app_commands.guild_only()
