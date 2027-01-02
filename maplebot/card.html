@@ -1,0 +1,21 @@
+<!doctype html><meta charset="utf-8">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:"Noto Sans CJK KR","Noto Sans KR","Malgun Gothic",sans-serif}
+#card{width:760px;position:relative;overflow:hidden;background:radial-gradient(ellipse 65% 175% at 98% 20%,var(--tint),transparent),#131923;color:#fafbff;padding:30px 38px 34px}
+header{display:flex;align-items:center;gap:12px;font:bold 18px Arial;letter-spacing:3px;color:var(--accent)}
+header b{width:9px;height:9px;transform:rotate(45deg);background:currentColor}
+h1{font-size:38px;letter-spacing:-1.6px;margin:20px 0 8px;line-height:1.4}
+section{display:flex;align-items:center;gap:16px;margin-top:14px;max-width:540px;font-size:26px;font-weight:bold;color:var(--accent);word-break:keep-all;overflow-wrap:anywhere}
+i{height:12px;width:12px;border-radius:50%;background:currentColor;flex:none;box-shadow:0 0 0 6px var(--tint);margin:0 5px}
+svg{position:absolute;right:12px;top:16px;color:var(--accent)}
+</style>
+<div id="card">
+<svg width="196" height="196" viewBox="0 0 196 196" fill="none" stroke="currentColor">
+<circle cx="98" cy="98" r="86" opacity=".22" stroke-dasharray="2 6" stroke-width="6"/>
+<circle cx="98" cy="98" r="68" opacity=".25"/>
+<path d="M98 12A86 86 0 0 1 184 98" stroke-width="4" stroke-linecap="round"/>
+<path d="M98 42L110 70L122 62L118 91L141 80L139 94L153 97L121 124L125 135L101 131L101 153L95 153L95 131L71 135L75 124L43 97L57 94L55 80L78 91L74 62L86 70Z" fill="currentColor" stroke="none"/>
+</svg>
+<header><b></b>MAPLE STORY &nbsp; / &nbsp; {{label}}</header>
+<h1>{{title}}</h1><section><i></i>{{summary}}</section>
+</div>
