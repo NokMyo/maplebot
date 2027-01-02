@@ -12,7 +12,7 @@ from discord.ext import tasks
 from .core import TITLES, INTERVALS, KST, Store
 from .boards import render
 from .components import build_layout, retired_layout
-from .sources import Sources
+from .sources import Sources, SourceError
 from .now_board import publish_now, now_configs, now_config, remove_now, pause_now, now_layout, alert_settings, send_alert
 from .update_control import (Control, GitRelease, UpdateError, is_owner, rollback_target,
                              read_json, write_json)
@@ -160,7 +160,7 @@ class MapleBot(discord.Client):
                 self.failed[kind]=False
             except Exception as exc:
                 self.failed[kind]=True
-                log.warning("%s refresh failed: %s",kind,type(exc).__name__)
+                log.warning("%s refresh failed: %s",kind,exc if isinstance(exc,SourceError) else type(exc).__name__)
         saved=self.store.get_snapshot(kind)
         return render(kind,saved[0] if saved else None,saved[1] if saved else None,
                       datetime.now(KST),self.failed.get(kind,False))
