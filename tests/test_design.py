@@ -113,13 +113,13 @@ class DesignTests(unittest.TestCase):
         self.assertEqual([e.image.url for e in embeds],images[:1])
         self.assertEqual(embeds[0].url,row["url"])
 
-    def test_sunday_kst_calendar_week_only(self):
-        for offset in (-5,9):
+    def test_sunday_kst_calendar_week_labels(self):
+        for offset,label in [(-5,"1주전"),(-12,"2주전"),(9,"다음주")]:
             row=event("썬데이 메이플",offset,offset,7)
             e=render("sunday",{"event":row,"images":["https://lwi.nexon.com/test.png"]},NOW,NOW)[0]
-            self.assertIn("대기",e.description)
-            self.assertIsNone(e.image.url)
-            self.assertIsNone(e.url)
+            self.assertIn(label,e.description)
+            self.assertEqual(e.image.url,"https://lwi.nexon.com/test.png")
+            self.assertEqual(e.url,row["url"])
 
     def test_sunday_selects_first_valid_original(self):
         url="https://lwi.nexon.com/maplestory/original.png?raw=1"
@@ -137,7 +137,7 @@ class DesignTests(unittest.TestCase):
         url="https://lwi.nexon.com/maplestory/2026/poster.png"
         e=render("sunday",{"event":row,"images":[url]},NOW,NOW)[0].to_dict()
         self.assertEqual(e["color"],0xE8B66A)
-        self.assertIn("최신",e["description"])
+        self.assertIn("이번주!",e["description"])
         self.assertEqual(e["image"]["url"],url)
         self.assertIn("12월 20일 일요일",e["description"])
         self.assertIn("\n12:00 — 12월 21일 월요일 12:00",e["description"])
@@ -222,7 +222,7 @@ class SundaySession:
         raise AssertionError(url)
 
 class SundaySourceTests(unittest.IsolatedAsyncioTestCase):
-    async def test_cold_start_hides_previous_week(self):
+    async def test_cold_start_retains_previous_week(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
         from maplebot.core import Store
@@ -231,10 +231,10 @@ class SundaySourceTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as d, Store(Path(d)/"db") as store, patch("maplebot.sources.datetime") as clock:
             clock.now.return_value=NOW
             result=await Sources(session,"test-key",store).fetch("sunday")
-        self.assertIsNone(result["event"])
+        self.assertIsNotNone(result["event"])
         embed=render("sunday",result,NOW,NOW)[0]
-        self.assertIn("대기",embed.description)
-        self.assertIsNone(embed.image.url)
+        self.assertIn("1주전",embed.description)
+        self.assertTrue(embed.image.url.endswith("previous.png"))
         for url,kwargs in session.calls:
             if "maplestory.nexon.com" in url:
                 self.assertNotIn("x-nxopen-api-key",kwargs.get("headers",{}))
@@ -263,7 +263,7 @@ class SundaySourceTests(unittest.IsolatedAsyncioTestCase):
             store.put_snapshot("sunday",{"event":event("썬데이 메이플",-5,-4,6),"images":["https://lwi.nexon.com/maplestory/2026/previous.png"]},NOW)
             payload=await Sources(session,"test-key",store).fetch("sunday",force=True)
         embed=render("sunday",payload,NOW,NOW)[0]
-        self.assertIn("최신",embed.description)
+        self.assertIn("이번주!",embed.description)
         self.assertEqual(embed.image.url,"https://lwi.nexon.com/maplestory/2026/next.png")
 
 if __name__=="__main__":unittest.main()

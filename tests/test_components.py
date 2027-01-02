@@ -42,7 +42,7 @@ class ComponentTests(unittest.TestCase):
         self.assertTrue(all(len(x["items"])==1 for x in galleries))
         buttons={x["label"]:x["url"] for x in p if x["type"]==2}
         self.assertEqual(buttons,{"공식 이벤트 페이지":"https://maplestory.nexon.com/News/Event/Ongoing/7","원본 이미지 보기":urls[0]})
-        self.assertIn("최신",texts(p))
+        self.assertIn("이번주!",texts(p))
         self.assertLessEqual(v.total_children_count,40)
         self.assertLessEqual(v.content_length(),4000)
     def test_sunday_large_left_aligned_date_and_original_buttons(self):
@@ -51,7 +51,7 @@ class ComponentTests(unittest.TestCase):
         self.assertEqual(len(view.to_components()),1)
         children=view.to_components()[0]["components"]
         self.assertIn("## 12월 20일 일요일",texts(p))
-        self.assertIn("◆ 최신",texts(p))
+        self.assertIn("◆ 이번주!",texts(p))
         self.assertEqual(children[-1]["type"],1)
         self.assertEqual([b["style"] for b in children[-1]["components"]],[5,5])
         self.assertEqual(children[-1]["components"][1]["url"],url)
@@ -63,7 +63,7 @@ class ComponentTests(unittest.TestCase):
         row["url"]="https://[invalid"
         view,p=parts("sunday",{"event":row,"images":["https://invalid.example/poster.png"]})
         self.assertIn("개최일 미확인",texts(p))
-        self.assertNotIn("최신",texts(p))
+        self.assertNotIn("이번주!",texts(p))
         self.assertFalse(any(x["type"]==12 for x in p))
         self.assertEqual([x["url"] for x in p if x["type"]==2],["https://maplestory.nexon.com/News/Event/Ongoing"])
 

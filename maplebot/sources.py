@@ -4,7 +4,7 @@ import re
 import time
 from datetime import datetime
 import aiohttp
-from .core import (KST, select_sunday, poster_urls, official_page, patch_groups,
+from .core import (KST, parse_time, select_sunday, poster_urls, official_page, patch_groups,
                    patch_headings, event_status, sunday_links, sunday_article)
 
 MAPLESTATUS="https://maplestatus.info/api/games/maplestory/korea/worlds/servers"
@@ -175,7 +175,7 @@ class Sources:
         now=datetime.now(KST)
         row=select_sunday(rows,now)
         old=self.store.get_snapshot("sunday")
-        if old and not select_sunday([old[0].get("event") or {}],now): old=None
+        if old and (not old[0].get("event") or not old[0].get("images")): old=None
         if row is None or event_status(row,now) not in {"진행 중","진행 예정"}:
             # A new installation has no previous snapshot. Search official
             # current and closed listings if the API lacks an active Sunday.
@@ -189,15 +189,20 @@ class Sources:
             selected=select_sunday([p["event"] for p in candidates],now)
             if selected is None: return {"event":None,"images":[]}
             chosen=next(p for p in candidates if p["event"] is selected)
+            # Keep the same article link when the listing moves to Closed.
+            if old and selected.get("notice_id") and selected.get("notice_id")==old[0]["event"].get("notice_id"):
+                if chosen["images"]==old[0]["images"] and all(
+                    parse_time(selected.get(k))==parse_time(old[0]["event"].get(k))
+                    for k in ("date_event_start","date_event_end")
+                ):
+                    return old[0]
             if chosen["images"] is not None:
-                if not chosen["images"] and old and (old[0].get("event") or {}).get("notice_id")==selected.get("notice_id"):
-                    return {**chosen,"images":old[0].get("images",[])}
+                if not chosen["images"] and old: return old[0]
                 return chosen
             row=selected
         try:
             images=await self.posters(row)
         except (aiohttp.ClientError,RuntimeError,ValueError,TimeoutError):
             images=[]
-        if not images and old and row.get("notice_id") and old[0]["event"].get("notice_id")==row.get("notice_id"):
-            images=old[0].get("images",[])
+        if not images and old: return old[0]
         return {"event":row,"images":images}

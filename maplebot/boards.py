@@ -4,7 +4,6 @@ from datetime import timedelta
 from urllib.parse import urlsplit
 import discord
 from . import cards
-from .core import this_week
 
 class DashboardEmbed(discord.Embed):
     card_html = None
@@ -104,12 +103,12 @@ def sunday_poster_url(url):
 
 def render_sunday(e,payload,now):
     row=payload.get("event")
-    if not row or not this_week(parse_time(row.get("date_event_start")),now):
-        e.card_html=cards.sunday()
-        e.description="이번 주 썬데이 메이플 공지 대기 중" if not row or row.get("date_event_start") else "개최일 미확인"
+    if not row or not parse_time(row.get("date_event_start")):
+        e.description="썬데이 메이플 공지 미확인" if not row else "개최일 미확인"
         return [e]
     start,end=map(parse_time,(row.get("date_event_start"),row.get("date_event_end")))
-    e.card_html=cards.sunday(start,end)
+    age=cards.week_label(start,now)
+    e.card_html=cards.sunday(start,end,age)
     e.url=sunday_notice_url(row.get("url"))
     schedule=f"**{korean_date(start,True)}**"
     if start and end and end>=start:
@@ -117,7 +116,7 @@ def render_sunday(e,payload,now):
         schedule+=f"\n{start:%H:%M} — {end_time}"
     else:
         schedule+="\n일정 미확인"
-    e.description=f"**◆ 최신**\n\n{schedule}"
+    e.description=f"**◆ {age}**\n\n{schedule}"
     label="공식 이벤트 페이지" if e.url else "공식 이벤트 목록"
     e.add_field(name=label,value=f"[{label}]({e.url or 'https://maplestory.nexon.com/News/Event/Ongoing'})",inline=False)
     images=list(dict.fromkeys(url for url in (payload.get("images") or []) if sunday_poster_url(url)))

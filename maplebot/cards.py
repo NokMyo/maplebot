@@ -1,5 +1,8 @@
 """Local HTML cards. Only generated labels and parsed dates enter the renderer."""
 import asyncio
+import base64
+import hashlib
+import aiohttp
 import io
 import logging
 import os
@@ -10,7 +13,7 @@ from pathlib import Path
 
 import discord
 
-from .core import parse_time
+from .core import parse_time, KST, this_week
 
 log = logging.getLogger(__name__)
 retry_at = 0
@@ -27,14 +30,24 @@ def duration(delta):
     return " ".join(filter(None, [f"{h}시간" if h else "", f"{m}분" if m else ""]))
 
 
-def sunday(start=None, end=None):
-    if not start:
-        return '<section class="date"><strong>이번 주 공지 대기 중</strong></section>'
+def week_label(start,now):
+    if this_week(start,now):
+        return "이번주!"
+    today=now.astimezone(KST).date()
+    day=start.astimezone(KST).date()
+    weeks=((today-day).days-today.weekday()+day.weekday())//7
+    if weeks<0:
+        return "다음주" if weeks==-1 else f"{-weeks}주후"
+    return f"{weeks}주전"
+
+
+def sunday(start,end,age):
+    style="past" if age.endswith("전") else ""
     period = "일정 미확인"
     if end and end >= start:
         extra = date(end)+" " if start.date()!=end.date() else ""
         period = f"{start:%H:%M} – {extra}{end:%H:%M}"
-    return f'<section class="date"><strong>{date(start)}</strong><span>{period}</span></section>'
+    return f'<section class="date"><em class="{style}">{age}</em><strong>{date(start)}</strong><span>{period}</span></section>'
 
 
 def line(left, right, middle=""):
@@ -93,7 +106,35 @@ def maintenance(row, state, start, end, now):
     return status("#ffc198 #a13e0b #ef802b", "점검 진행 중", remaining, timing+bar)
 
 
-@lru_cache(maxsize=16)
+# Keep just one source image in memory. No API headers, cookies or redirects.
+_last_poster = None
+
+async def poster(url):
+    global _last_poster
+    from .boards import sunday_poster_url
+    if not sunday_poster_url(url):
+        raise ValueError("invalid poster")
+    if _last_poster and _last_poster[0]==url and time.monotonic()<_last_poster[1]:
+        return _last_poster[2]
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
+        async with session.get(url,allow_redirects=False) as response:
+            if response.status!=200:
+                raise ValueError("poster unavailable")
+            data=bytearray()
+            async for piece in response.content.iter_chunked(65536):
+                data.extend(piece)
+                if len(data)>16*1024*1024:
+                    raise ValueError("poster too large")
+    mime=next((fmt for magic,fmt in [(b"\x89PNG","png"),(b"\xff\xd8","jpeg"),(b"GIF8","gif"),(b"RIFF","webp")]
+               if data.startswith(magic)),None)
+    if not mime:
+        raise ValueError("invalid poster format")
+    src="data:image/"+mime+";base64,"+base64.b64encode(data).decode("ascii")
+    _last_poster=(url,time.monotonic()+600,src)
+    return src
+
+
+@lru_cache(maxsize=3)
 def png(kind, body):
     from playwright.sync_api import sync_playwright
     source = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
@@ -106,7 +147,13 @@ def png(kind, body):
             page.set_default_timeout(6000)
             page.set_content(source.replace("{{body}}",body))
             page.evaluate("Promise.all([document.fonts.ready,...Array.from(document.images,i=>i.decode())])")
-            return page.locator("article").screenshot()
+            article=page.locator("article")
+            if article.bounding_box()["height"]>8000:
+                raise ValueError("poster too tall")
+            result=article.screenshot()
+            if kind=="sunday" and len(result)>9*1024*1024:
+                result=article.screenshot(type="jpeg",quality=90)
+            return result
         finally:
             browser.close()
 
@@ -116,17 +163,27 @@ async def publish(kind, target, edit, embed, native, mentions):
     method = target.edit if edit else target.send
     old = getattr(target,"attachments",[]) if edit else []
     body = getattr(embed,"card_html",None)
-    if body and not embed.footer.text and time.monotonic() >= retry_at:
+    weekly=kind=="sunday"
+    previous=next((a for a in old if a.filename.startswith("sunday-")),None)
+    if weekly and previous and not embed.image.url:
+        return target
+    if body and (weekly or (not embed.footer.text and time.monotonic() >= retry_at)):
         try:
+            name=kind
+            if weekly and embed.image.url:
+                key=repr((body,embed.image.url,embed.url)).encode()
+                name="sunday-"+hashlib.sha256(key).hexdigest()[:20]
+                if previous and previous.filename.rsplit(".",1)[0]==name:
+                    return target
+                src=await poster(embed.image.url)
+                body+=f'<img class="poster" src="{src}">'
             data = await asyncio.wait_for(asyncio.to_thread(png,kind,body),22)
-            name = kind+".png"
-            alt = " ".join((embed.description or "").split())[:950]
+            name += ".jpg" if data.startswith(b"\xff\xd8") else ".png"
+            alt = None if weekly else " ".join((embed.description or "").split())[:950]
             file = discord.File(io.BytesIO(data),filename=name,description=alt)
             ui = discord.ui
             view = ui.LayoutView(timeout=None)
             view.add_item(ui.MediaGallery(discord.MediaGalleryItem("attachment://"+name,description=alt)))
-            if embed.image.url:
-                view.add_item(ui.MediaGallery(discord.MediaGalleryItem(embed.image.url)))
             for field in embed.fields:
                 if field.name == "추가 점검 공지":
                     view.add_item(ui.TextDisplay("**추가 점검 공지**\n"+field.value))
@@ -144,6 +201,8 @@ async def publish(kind, target, edit, embed, native, mentions):
         except discord.HTTPException:
             raise
         except Exception as exc:
-            retry_at = time.monotonic()+300
-            log.warning("Using native dashboard (%s)",type(exc).__name__)
+            if not weekly: retry_at = time.monotonic()+300
+            log.warning("Dashboard image unavailable (%s)",type(exc).__name__)
+    if weekly and previous:
+        raise RuntimeError("preserving previous Sunday card")
     return await method(view=native,allowed_mentions=mentions,**({"attachments":[]} if old else {}))

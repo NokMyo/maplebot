@@ -80,7 +80,7 @@ def this_week(start,now):
     return start is not None and start.astimezone(KST).isocalendar()[:2]==now.astimezone(KST).isocalendar()[:2]
 
 def select_sunday(rows, now):
-    candidates=[x for x in rows if is_sunday(x) and this_week(parse_time(x.get("date_event_start")),now)]
+    candidates=[x for x in rows if is_sunday(x) and parse_time(x.get("date_event_start"))]
     upcoming=[x for x in candidates if event_status(x,now) in {"진행 중","진행 예정"}]
     if upcoming:
         return min(upcoming,key=lambda x: (event_status(x,now)!="진행 중",parse_time(x["date_event_start"])))
