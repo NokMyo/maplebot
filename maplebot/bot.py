@@ -430,7 +430,7 @@ class MapleBot(discord.Client):
             guild=interaction.guild
             if guild is None or 채널.guild.id!=guild.id:
                 await interaction.followup.send("같은 서버의 채널을 선택해 주세요.",ephemeral=True); return
-            if 종류.value not in {"server","now"} and not self.key:
+            if 종류.value not in {"server","now","maintenance"} and not self.key:
                 await interaction.followup.send("운영자가 NEXON_API_KEY를 설정해야 사용할 수 있습니다.",ephemeral=True); return
             perms=채널.permissions_for(guild.me)
             if not all((perms.view_channel,perms.send_messages,perms.embed_links,perms.read_message_history)):

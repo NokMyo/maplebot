@@ -4,6 +4,7 @@ import re
 import time
 from datetime import datetime
 import aiohttp
+from .inspection import URL as INSPECTIONS, inspections
 from .core import (KST, parse_time, select_sunday, poster_urls, official_page, patch_groups,
                    patch_headings, event_status, sunday_links, sunday_article)
 
@@ -164,12 +165,38 @@ class Sources:
             html=await r.text()
         return {"event":sunday_article(html,title,url),"images":poster_urls(html,article_only=True)}
 
+    async def maintenance(self):
+        try:
+            return self.rows(await self.nexon("notice"),"notice")
+        except (SourceError,aiohttp.ClientError,TimeoutError,ValueError) as api_error:
+            try:
+                async with self.session.get(INSPECTIONS,allow_redirects=False) as response:
+                    if response.status!=200:
+                        raise SourceError(f"공식 홈페이지 HTTP {response.status}")
+                    rows=inspections(await response.text())
+            except (SourceError,aiohttp.ClientError,TimeoutError,ValueError) as web_error:
+                api=str(api_error) if isinstance(api_error,SourceError) else type(api_error).__name__
+                web=str(web_error) if isinstance(web_error,SourceError) else type(web_error).__name__
+                raise SourceError(f"{api} · 점검 홈페이지 조회 실패 ({web})") from web_error
+            # Reuse the URL and precise posting time of a previously known notice.
+            saved=self.store.get_snapshot("maintenance") if self.store else None
+            if saved:
+                known={str(item.get("notice_id")): item for item in saved[0]}
+                for row in rows:
+                    old=known.get(str(row["notice_id"]))
+                    if old:
+                        if old.get("url") and official_page(old["url"]):
+                            row["url"]=old["url"]
+                        if parse_time(old.get("date")):
+                            row["date"]=old["date"]
+            return rows
+
     async def fetch(self,kind,force=False):
         if kind=="now":
             from .now_community import fetch_combined_now
             return await fetch_combined_now(self.session)
         if kind=="server": return await self.json(MAPLESTATUS)
-        if kind=="maintenance": return self.rows(await self.nexon("notice"),"notice")
+        if kind=="maintenance": return await self.maintenance()
         if kind=="update": return await self.updates()
         if kind=="event": return await self.events(force)
         if kind!="sunday": raise ValueError(kind)
