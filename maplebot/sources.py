@@ -1,5 +1,6 @@
 """Read-only external sources. Never send a Nexon key to the poster host."""
 import asyncio
+import re
 from datetime import datetime
 import aiohttp
 from .core import (KST, INTERVALS, select_sunday, poster_urls, official_page, patch_groups,
@@ -7,6 +8,10 @@ from .core import (KST, INTERVALS, select_sunday, poster_urls, official_page, pa
 
 MAPLESTATUS="https://maplestatus.info/api/games/maplestory/korea/worlds/servers"
 NEXON="https://open.api.nexon.com/maplestory/v1"
+class SourceError(RuntimeError):
+    """Safe diagnostic, never include request headers, URLs or raw bodies."""
+
+
 class Sources:
     def __init__(self,session,key,store):
         self.session=session; self.key=key; self.store=store
@@ -14,10 +19,21 @@ class Sources:
         self.events_lock=asyncio.Lock()
     async def json(self,url,headers=None,params=None):
         async with self.session.get(url,headers=headers,params=params,allow_redirects=False) as r:
-            if r.status!=200: raise RuntimeError(f"HTTP {r.status}")
+            if r.status!=200:
+                detail=f"HTTP {r.status}"
+                if url.startswith(NEXON+"/"):
+                    detail="Nexon "+detail
+                    try:
+                        body=await r.json(content_type=None)
+                        code=body["error"]["name"]
+                        if isinstance(code,str) and re.fullmatch(r"OPENAPI[0-9]{3,5}",code):
+                            detail+=" "+code
+                    except (aiohttp.ClientError,TimeoutError,ValueError,KeyError,TypeError,AttributeError):
+                        pass
+                raise SourceError(detail)
             return await r.json(content_type=None)
     async def nexon(self,path):
-        if not self.key: raise RuntimeError("NEXON_API_KEY 미설정")
+        if not self.key: raise SourceError("NEXON_API_KEY 미설정")
         return await self.json(f"{NEXON}/{path}",{"x-nxopen-api-key":self.key})
     async def events(self,force=False):
         async with self.events_lock:
