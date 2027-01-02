@@ -1,6 +1,7 @@
 """Read-only external sources. Never send a Nexon key to the poster host."""
 import asyncio
 import re
+import time
 from datetime import datetime
 import aiohttp
 from .core import (KST, INTERVALS, select_sunday, poster_urls, official_page, patch_groups,
@@ -17,8 +18,45 @@ class Sources:
         self.session=session; self.key=key; self.store=store
         self.events_cache=None
         self.events_lock=asyncio.Lock()
+        self.api_lock=asyncio.Lock()
+        self.next_request=0
+        self.delay=0
+
+    def reserve_request(self):
+        if self.store is None:
+            return
+        now=time.time()
+        with self.store.db as db:
+            db.execute("CREATE TABLE IF NOT EXISTS nexon_requests(at REAL)")
+            db.execute("DELETE FROM nexon_requests WHERE at<=?",(now-86400,))
+            if db.execute("SELECT COUNT(*) FROM nexon_requests").fetchone()[0]>=950:
+                raise SourceError("Nexon 최근 24시간 요청 예산 소진 (950회)")
+            db.execute("INSERT INTO nexon_requests VALUES(?)",(now,))
+
     async def json(self,url,headers=None,params=None):
+        if not url.startswith(NEXON+"/"):
+            return await self._json(url,headers,params)
+        async with self.api_lock:
+            wait=self.next_request-time.monotonic()
+            if wait>0 and self.delay:
+                raise SourceError(f"Nexon 429 재시도 대기 {int(wait)+1}초")
+            if wait>0:
+                await asyncio.sleep(wait)
+            self.reserve_request()
+            self.next_request=time.monotonic()+0.26
+            return await self._json(url,headers,params)
+
+    async def _json(self,url,headers=None,params=None):
         async with self.session.get(url,headers=headers,params=params,allow_redirects=False) as r:
+            if url.startswith(NEXON+"/"):
+                if r.status==429:
+                    self.delay=min(3600,max(300,self.delay*2))
+                    retry=getattr(r,"headers",{}).get("Retry-After")
+                    if isinstance(retry,str) and re.fullmatch("[0-9]{1,8}",retry):
+                        self.delay=max(self.delay,int(retry))
+                    self.next_request=time.monotonic()+self.delay
+                else:
+                    self.delay=0
             if r.status!=200:
                 detail=f"HTTP {r.status}"
                 if url.startswith(NEXON+"/"):
@@ -53,13 +91,11 @@ class Sources:
         # Official detail API may provide HTML; fallback to the article itself.
         if row.get("notice_id") is not None and self.key:
             try:
-                async with self.session.get(f"{NEXON}/notice-event/detail",
-                  headers={"x-nxopen-api-key":self.key},params={"notice_id":row["notice_id"]},allow_redirects=False) as r:
-                    if r.status==200:
-                        detail=await r.json(content_type=None)
-                        images=poster_urls(detail.get("contents",""))
-                        if images: return images
-            except (aiohttp.ClientError,ValueError,TimeoutError,AttributeError): pass
+                detail=await self.json(f"{NEXON}/notice-event/detail",
+                    {"x-nxopen-api-key":self.key},params={"notice_id":row["notice_id"]})
+                images=poster_urls(detail.get("contents",""))
+                if images: return images
+            except (aiohttp.ClientError,SourceError,ValueError,TimeoutError,AttributeError): pass
         url=row.get("url")
         if not official_page(url): return []
         async with self.session.get(url,allow_redirects=False) as r:
