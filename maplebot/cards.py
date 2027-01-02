@@ -64,9 +64,7 @@ def status(colors, title, detail="", body=""):
 
 def progress(percent):
     done = percent == 100
-    label = "공식 완료 공지 확인" if done else "예정 시간 기준"
-    return (f'<div class="track {"full" if done else ""}"><div style="width:{percent}%"></div></div>'
-            +line(f"<span>{label}</span>", f"<span>{percent}%</span>"))
+    return f'<div class="track {"full" if done else ""}"><div style="width:{percent}%"></div></div>'
 
 
 def maintenance(row, state, start, end, now):
@@ -86,18 +84,23 @@ def maintenance(row, state, start, end, now):
                       for key,label in [("work","점검 내용"),("notes","특이사항")] if info.get(key))
         return status(colors, label, detail, heading+content+extra)
 
-    timing = ""
+    timing = bar = ""
+    done = state == "완료 공지"
+    percent = 100 if done else None
     if start and end:
         stop = f"{end:%H:%M}" if start.date()==end.date() else f"{end:%m.%d %H:%M}"
-        caption="공지 기준" if state=="완료 공지" else date(start)
-        timing = (f'<div class="clock" aria-label="{start:%H:%M} – {stop}">'
-                  f'<b>{start:%H:%M}</b><span>{caption}</span><b>{stop}</b></div>')
+        if not done and state!="취소 공지" and start<=now<end:
+            percent=min(99,int(100*(now-start)/(end-start)))
+        caption = f"{percent}%" if percent is not None else ""
+        timing = (f'<div class="days"><span>{date(start)}</span><span>{date(end)}</span></div>'
+                  f'<div class="clock" aria-label="{start:%H:%M} – {stop}">'
+                  f'<b>{start:%H:%M}</b><span>{caption}</span><b>{end:%H:%M}</b></div>')
+    if percent is not None:
+        bar = progress(percent)
     if state == "취소 공지":
-        cancelled = line(date(start), f"<del>{start:%H:%M} – {stop}</del>") if timing else ""
-        return named(GREY, "점검 취소", "공식 취소 공지 확인", cancelled)
-    if state == "완료 공지":
-        # A scheduled end is not proof of the actual completion time.
-        return named("#98e6af #15744e #38b481", "점검 완료", date(start) if start else "", timing+progress(100))
+        return named(GREY, "점검 취소", "공식 취소 공지 확인", f'<div class="cancelled">{timing}</div>' if timing else "")
+    if done:
+        return named("#98e6af #15744e #38b481", "점검 완료", "" if timing else "100%", timing+bar)
     if not timing:
         return named(GREY, "점검 안내", "시간 미확인")
     if now >= end:
@@ -105,19 +108,18 @@ def maintenance(row, state, start, end, now):
                       timing+'<div class="note">아직 완료 공지 안뜸 ㅋ</div>')
     upcoming = now < start
     remaining = duration((start if upcoming else end)-now)+(" 후 시작" if upcoming else " 후 종료 예정")
-    bar = "" if upcoming else progress(min(99, int(100*(now-start)/(end-start))))
     previous = parse_time(row.get("_previous_end"))
     if previous and previous < end:
         old = f"{previous:%H:%M}" if previous.date()==start.date() else f"{previous:%m.%d %H:%M}"
         change = line("<span>종료 예정 시각</span>",
                       f'<div class="change"><del>{old}</del><i></i><b>{stop}</b></div>')
-        note = f'<div class="note">{date(start)} {start:%H:%M} 시작 · {remaining}</div>'
+        note = f'<div class="note">{remaining}</div>'
         return named(RED, "점검 연장", duration(end-previous)+" 연장", timing+bar+change+note)
     if "연장" in title or "긴급" in title:
         return named(RED, "점검 연장" if "연장" in title else "긴급 점검", remaining, timing+bar)
     if upcoming:
         return named("#ffda86 #945400 #dfa000", "점검 예정", remaining,
-                      timing+line("<span>시작 예정</span>", "<span>종료 예정</span>"))
+                      timing)
     return named("#ffc198 #a13e0b #ef802b", "점검 진행 중", remaining, timing+bar)
 
 
