@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 import discord
 
 from .boards import korean_date
+from . import cards
 from .components import text, separator
 from .core import parse_time
 
@@ -241,7 +242,7 @@ async def pause_now(store,guild,channel,message_id=None):
     message=await _fetch(channel,message_id)
     if message:
         view=discord.ui.LayoutView(timeout=None).add_item(text("Maple NOW 자동 갱신이 중지된 상황판입니다."))
-        await message.edit(view=view,allowed_mentions=NONE)
+        await message.edit(view=view,attachments=[],allowed_mentions=NONE)
         await _unpin(message)
 
 
@@ -354,18 +355,18 @@ async def _archive(store,guild,channel,row,now,existing=None,reuse=None):
     old=await _fetch(channel,existing[0]) if existing else None
     view=now_layout(row,now,latest=False)
     if old:
-        await old.edit(view=view,allowed_mentions=NONE)
+        await cards.deliver(old,"now",view,edit=True,allowed_mentions=NONE)
         _save_archive(store,guild,channel.id,row,old.id,encoded)
         return False
     if reuse:
-        await reuse.edit(view=view,allowed_mentions=NONE)
+        await cards.deliver(reuse,"now",view,edit=True,allowed_mentions=NONE)
         await _unpin(reuse)
         with store.db:
             _write_archive(store,guild,channel.id,row,reuse.id,encoded)
             store.db.execute("UPDATE now_latest SET message=NULL,dirty=1 WHERE guild=? AND channel=?",(guild,channel.id))
         return True
     _dirty(store,guild,channel.id)
-    message=await channel.send(view=view,allowed_mentions=NONE)
+    message=await cards.deliver(channel,"now",view,allowed_mentions=NONE)
     try:
         _save_archive(store,guild,channel.id,row,message.id,encoded)
     except Exception:
@@ -397,7 +398,7 @@ async def _remove_previous(message):
         # If both delete and edit fail, retain the pending retirement for retry.
         view=discord.ui.LayoutView(timeout=None).add_item(text("이전 Maple NOW 상황판입니다."))
         try:
-            await message.edit(view=view,allowed_mentions=NONE)
+            await message.edit(view=view,attachments=[],allowed_mentions=NONE)
             await _unpin(message)
             return not message.pinned
         except discord.NotFound:
@@ -484,7 +485,7 @@ async def publish_now(store,guild,channel,payload,now,failed=False):
         dirty=await send_alert(store,guild,channel,f"메이플 NOW {change}",broadcast=True) or dirty
     view=now_layout(current,now,failed=failed,community_failed=bool((payload or {}).get("community_error")))
     if old is None or dirty:
-        latest=await channel.send(view=view,allowed_mentions=NONE)
+        latest=await cards.deliver(channel,"now",view,allowed_mentions=NONE)
         try:
             with store.db:
                 store.db.execute("INSERT OR REPLACE INTO now_latest VALUES(?,?,?,?,0)",
@@ -498,7 +499,7 @@ async def publish_now(store,guild,channel,payload,now,failed=False):
         await _pin(latest)
     else:
         latest=old
-        await latest.edit(view=view,allowed_mentions=NONE)
+        await cards.deliver(latest,"now",view,edit=True,allowed_mentions=NONE)
         with store.db:
             store.db.execute("UPDATE now_latest SET current_data=?,dirty=0 WHERE guild=?",(_json(current),guild))
         await _pin(latest)
