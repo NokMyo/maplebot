@@ -11,6 +11,8 @@ from discord import app_commands
 from discord.ext import tasks
 from .core import TITLES, INTERVALS, KST, Store
 from .boards import render
+from .core import remember_extensions
+from .cards import publish as publish_card
 from .components import build_layout, retired_layout
 from .sources import Sources, SourceError
 from .now_board import publish_now, now_configs, now_config, remove_now, pause_now, now_layout, alert_settings, send_alert
@@ -48,10 +50,15 @@ async def publish_board(store,guild,kind,channel,embeds,*,components=True):
         try: message=await channel.fetch_message(old[3])
         except discord.NotFound: pass
     payload={"view":build_layout(kind,embeds)} if components else {"embeds":embeds}
+    async def deliver(target,edit=False):
+        if components and kind in {"sunday","maintenance"}:
+            return await publish_card(kind,target,edit,embeds[0],payload["view"],MENTIONS)
+        method=target.edit if edit else target.send
+        return await method(**payload,allowed_mentions=MENTIONS)
     replacing=message is not None and message.flags.components_v2!=components
     if replacing:
         previous=message
-        message=await channel.send(**payload,allowed_mentions=MENTIONS)
+        message=await deliver(channel)
         # Keep the previous board authoritative until replacement is pinned and committed.
         was_pinned=previous.pinned
         try:
@@ -76,10 +83,10 @@ async def publish_board(store,guild,kind,channel,embeds,*,components=True):
         except discord.HTTPException: log.warning("Could not retire superseded board %s",previous.id)
         return message
     if message is None:
-        message=await channel.send(**payload,allowed_mentions=MENTIONS)
+        message=await deliver(channel)
         store.put_board(guild,kind,channel.id,message.id)
     else:
-        await message.edit(**payload,allowed_mentions=MENTIONS)
+        await deliver(message,True)
     if not message.pinned:
         try: await message.pin(reason="도빵선생 디스코드 앱 고정 상황판")
         except discord.Forbidden: log.warning("Cannot pin board %s",message.id)
@@ -90,7 +97,8 @@ async def board_alert(store,guild,kind,channel,message,embeds):
         return
     card=embeds[0]
     description=card.description or ""
-    if kind=="sunday" and description.startswith("**◆ "):
+    sunday_ready=kind=="sunday" and description.startswith("**◆ ")
+    if sunday_ready:
         description=description.partition("\n")[2]  # Ignore elapsed weeks.
     data=[description,card.url,card.image.url]
     if kind=="maintenance":
@@ -107,7 +115,7 @@ async def board_alert(store,guild,kind,channel,message,embeds):
             return
         store.db.execute("INSERT OR REPLACE INTO board_mentions VALUES(?,?,?,?)",
                          (guild,kind,message.id,value))
-    if old and old[0]==message.id:
+    if old and old[0]==message.id and (kind!="sunday" or sunday_ready):
         await send_alert(store,guild,channel,f"{TITLES[kind]} 상황판이 변경됐어요. <{message.jump_url}>")
 
 
@@ -153,6 +161,9 @@ class MapleBot(discord.Client):
             self.last_attempt[kind]=now
             try:
                 payload=await self.sources.fetch(kind,force=force)
+                if kind=="maintenance":
+                    previous=self.store.get_snapshot(kind)
+                    remember_extensions(payload,previous[0] if previous else [],now)
                 # Validate and render before persisting: malformed responses cannot poison the cache.
                 # Validate the largest (failure-warning) V2 payload too.
                 build_layout(kind,render(kind,payload,now,now,failed=True))

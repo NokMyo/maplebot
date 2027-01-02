@@ -175,6 +175,7 @@ class Sources:
         now=datetime.now(KST)
         row=select_sunday(rows,now)
         old=self.store.get_snapshot("sunday")
+        if old and not select_sunday([old[0].get("event") or {}],now): old=None
         if row is None or event_status(row,now) not in {"진행 중","진행 예정"}:
             # A new installation has no previous snapshot. Search official
             # current and closed listings if the API lacks an active Sunday.
@@ -197,6 +198,6 @@ class Sources:
             images=await self.posters(row)
         except (aiohttp.ClientError,RuntimeError,ValueError,TimeoutError):
             images=[]
-        if not images and old and (old[0].get("event") or {}).get("notice_id")==row.get("notice_id"):
+        if not images and old and row.get("notice_id") and old[0]["event"].get("notice_id")==row.get("notice_id"):
             images=old[0].get("images",[])
         return {"event":row,"images":images}

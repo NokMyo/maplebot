@@ -3,6 +3,12 @@ import re
 from datetime import timedelta
 from urllib.parse import urlsplit
 import discord
+from . import cards
+from .core import this_week
+
+class DashboardEmbed(discord.Embed):
+    card_html = None
+
 from .core import (TITLES, summarize_worlds, active_events, event_status, parse_time,
                    official_page, maintenance_rows, patch_groups, KST)
 
@@ -47,7 +53,7 @@ def bounded(lines,empty,limit=3600,separator="\n",overflow="건 (공식 홈페�
     return separator.join(result)
 
 def base_embed(kind,updated,failed):
-    e=discord.Embed(title=TITLES[kind],color=COLORS[kind])
+    e=DashboardEmbed(title=TITLES[kind],color=COLORS[kind])
     if failed:
         e.set_footer(text="갱신 실패 · 마지막 정상 수집" if updated else "갱신 실패 · 수집 데이터 없음")
         e.timestamp=updated
@@ -72,17 +78,6 @@ def render_server(e,payload,now):
         break
     e.add_field(name="로그인 서버",value=login_value,inline=False)
     return [e]
-
-def sunday_age(start,now):
-    """Calendar weeks start Monday in KST; 5–8 weeks = about one month, etc."""
-    if not start: return "개최일 미확인"
-    start_day=start.astimezone(KST).date()
-    today=now.astimezone(KST).date()
-    weeks=((today-timedelta(days=today.weekday()))-
-           (start_day-timedelta(days=start_day.weekday()))).days//7
-    if weeks<=0: return "최신"
-    if weeks<=4: return f"{weeks}주 전"
-    return f"{(weeks-1)//4}달 전"
 
 def sunday_url_parts(url):
     if not isinstance(url,str) or any(c.isspace() or ord(c)<32 or c=="\\" for c in url):
@@ -109,12 +104,12 @@ def sunday_poster_url(url):
 
 def render_sunday(e,payload,now):
     row=payload.get("event")
-    if not row:
-        e.description="다음 썬데이 메이플 공지 공개 대기 중"
+    if not row or not this_week(parse_time(row.get("date_event_start")),now):
+        e.card_html=cards.sunday()
+        e.description="이번 주 썬데이 메이플 공지 대기 중" if not row or row.get("date_event_start") else "개최일 미확인"
         return [e]
     start,end=map(parse_time,(row.get("date_event_start"),row.get("date_event_end")))
-    age=sunday_age(start,now)
-    if age!="최신": e.colour=OLD_PATCH
+    e.card_html=cards.sunday(start,end)
     e.url=sunday_notice_url(row.get("url"))
     schedule=f"**{korean_date(start,True)}**"
     if start and end and end>=start:
@@ -122,7 +117,7 @@ def render_sunday(e,payload,now):
         schedule+=f"\n{start:%H:%M} — {end_time}"
     else:
         schedule+="\n일정 미확인"
-    e.description=f"**◆ {age}**\n\n{schedule}"
+    e.description=f"**◆ 최신**\n\n{schedule}"
     label="공식 이벤트 페이지" if e.url else "공식 이벤트 목록"
     e.add_field(name=label,value=f"[{label}]({e.url or 'https://maplestory.nexon.com/News/Event/Ongoing'})",inline=False)
     images=list(dict.fromkeys(url for url in (payload.get("images") or []) if sunday_poster_url(url)))
@@ -172,7 +167,8 @@ def render_maintenance(e,payload,now):
     e.title="서버 점검"
     rows=maintenance_rows(payload,now)
     if not rows:
-        e.description="최근 점검 공지가 조회되지 않았습니다.\n실제 서버 상태는 서버 상태판을 확인하세요."
+        e.description="최근 점검 공지가 없어요."
+        e.card_html=cards.maintenance(None,None,None,None,now)
         return [e]
     # Prefer active/upcoming notices, except where a newer terminal notice
     # explicitly matches the same schedule. Never match on an inferred date.
@@ -191,12 +187,14 @@ def render_maintenance(e,payload,now):
                                 (item[2]-now).total_seconds() if item[1]=="점검 예정" and item[2] else
                                 -(parse_time(item[0].get("date")) or now).timestamp()))
     row,status,start,end=rows[0]
+    e.card_html=cards.maintenance(row,status,start,end,now)
     status_colors={"점검 예정":0xEBC36E,"공지 기준 점검 시간":0xE5A568,"완료 공지":0x64CA9A}
     if status in status_colors: e.colour=status_colors[status]
     e.url=maintenance_notice_url(row)
     icon="✅" if status=="완료 공지" else "🟠" if status=="공지 기준 점검 시간" else "🟡" if status=="점검 예정" else "⚪"
     label={"완료 공지":"점검 완료","공지 기준 점검 시간":"점검 진행 중 (공지 기준)"}.get(status,status)
     e.description=f"**{icon} {label}**\n{safe_title(row)}"
+    if status=="예정 시간 경과 · 완료 미확인": e.description+="\n아직 완료 공지 안뜸 ㅋ"
     if start and end:
         e.description+="\n\n"+korean_date(start,True)
         e.add_field(name="시작 시간",value=f"{start:%H:%M}",inline=True)

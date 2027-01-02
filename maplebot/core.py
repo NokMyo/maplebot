@@ -76,8 +76,11 @@ def event_status(row, now):
     if now<start: return "진행 예정"
     return "진행 중" if now<=end else "종료"
 
+def this_week(start,now):
+    return start is not None and start.astimezone(KST).isocalendar()[:2]==now.astimezone(KST).isocalendar()[:2]
+
 def select_sunday(rows, now):
-    candidates=[x for x in rows if is_sunday(x)]
+    candidates=[x for x in rows if is_sunday(x) and this_week(parse_time(x.get("date_event_start")),now)]
     upcoming=[x for x in candidates if event_status(x,now) in {"진행 중","진행 예정"}]
     if upcoming:
         return min(upcoming,key=lambda x: (event_status(x,now)!="진행 중",parse_time(x["date_event_start"])))
@@ -166,6 +169,11 @@ def maintenance_window(row,now):
     title=str(row.get("title","")).replace("：",":")
     date=re.search(r"(?<!\d)(\d{1,2})[/.](\d{1,2})(?!\d)",title)
     hours=re.search(r"(\d{1,2}):(\d{2})\s*[~～–-]\s*(\d{1,2}):(\d{2})",title)
+    if hours and "연장" in title:
+        changes=re.findall(r"(?:→|->|⇒)\s*(\d{1,2}):(\d{2})",title[hours.end():])
+        if changes:
+            title=title[:hours.start(3)]+":".join(changes[-1])
+            hours=hours.re.search(title)
     if not date or not hours: return None,None
     base=parse_time(row.get("date")) or now
     m,d=map(int,date.groups()); h1,m1,h2,m2=map(int,hours.groups())
@@ -176,6 +184,22 @@ def maintenance_window(row,now):
         if end<start: end+=timedelta(days=1)
         return start,end
     except ValueError: return None,None
+
+def remember_extensions(rows,previous,now):
+    """Compare only the same notice and start, keeping the last distinct end."""
+    def key(row):
+        return row.get("notice_id") or row.get("url")
+    old={key(r):r for r in previous if key(r)}
+    for row in rows:
+        prior=old.get(key(row))
+        if not prior: continue
+        start,end=maintenance_window(row,now)
+        earlier,stop=maintenance_window(prior,now)
+        if not start or earlier!=start: continue
+        if stop<end:
+            row["_previous_end"]=stop.isoformat()
+        elif stop==end and prior.get("_previous_end"):
+            row["_previous_end"]=prior["_previous_end"]
 
 def maintenance_rows(rows,now):
     result=[]
@@ -269,4 +293,3 @@ def patch_groups(rows,limit=3):
             groups.setdefault(version,[]).append(row)
     versions=sorted(groups,key=lambda v:tuple(map(int,v.split("."))),reverse=True)[:limit]
     return [(v,sorted(groups[v],key=lambda r:("이벤트" in str(r.get("title","")),str(r.get("date","")),str(r.get("notice_id",""))))) for v in versions]
-

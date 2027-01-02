@@ -113,13 +113,13 @@ class DesignTests(unittest.TestCase):
         self.assertEqual([e.image.url for e in embeds],images[:1])
         self.assertEqual(embeds[0].url,row["url"])
 
-    def test_sunday_kst_calendar_week_age_and_colors(self):
-        for weeks,label in [(0,"최신"),(1,"1주 전"),(2,"2주 전"),(3,"3주 전"),(4,"4주 전"),(5,"1달 전"),(8,"1달 전"),(9,"2달 전"),(13,"3달 전"),(17,"4달 전")]:
-            with self.subTest(weeks=weeks):
-                row=event("썬데이 메이플",2-7*weeks,3-7*weeks,7)
-                e=render("sunday",{"event":row,"images":[]},NOW,NOW)[0]
-                self.assertIn("◆ "+label,e.description)
-                self.assertEqual(e.colour.value,0xE8B66A if weeks==0 else 0x62666F)
+    def test_sunday_kst_calendar_week_only(self):
+        for offset in (-5,9):
+            row=event("썬데이 메이플",offset,offset,7)
+            e=render("sunday",{"event":row,"images":["https://lwi.nexon.com/test.png"]},NOW,NOW)[0]
+            self.assertIn("대기",e.description)
+            self.assertIsNone(e.image.url)
+            self.assertIsNone(e.url)
 
     def test_sunday_selects_first_valid_original(self):
         url="https://lwi.nexon.com/maplestory/original.png?raw=1"
@@ -222,7 +222,7 @@ class SundaySession:
         raise AssertionError(url)
 
 class SundaySourceTests(unittest.IsolatedAsyncioTestCase):
-    async def test_cold_start_uses_closed_official_event_when_api_has_no_sunday(self):
+    async def test_cold_start_hides_previous_week(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
         from maplebot.core import Store
@@ -231,10 +231,10 @@ class SundaySourceTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as d, Store(Path(d)/"db") as store, patch("maplebot.sources.datetime") as clock:
             clock.now.return_value=NOW
             result=await Sources(session,"test-key",store).fetch("sunday")
-        self.assertEqual(result["event"]["date_event_start"],"2026-12-13T00:00:00+09:00")
+        self.assertIsNone(result["event"])
         embed=render("sunday",result,NOW,NOW)[0]
-        self.assertIn("1주 전",embed.description)
-        self.assertEqual(embed.image.url,"https://lwi.nexon.com/maplestory/2026/previous.png")
+        self.assertIn("대기",embed.description)
+        self.assertIsNone(embed.image.url)
         for url,kwargs in session.calls:
             if "maplestory.nexon.com" in url:
                 self.assertNotIn("x-nxopen-api-key",kwargs.get("headers",{}))
